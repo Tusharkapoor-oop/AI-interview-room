@@ -13,7 +13,7 @@ import hashlib
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import List, Dict, Tuple, Optional
+
 import numpy as np
 
 from .ks_test import kolmogorov_smirnov_2samp
@@ -28,10 +28,10 @@ class ForensicObservation:
     """Frame-by-frame telemetry packet fed into the forensic engine."""
     timestamp: float
     gaze_angular_deviation: float       # Degrees from optical axis
-    gaze_screen_coords: Tuple[float, float] # (x, y) normalized 0-1
+    gaze_screen_coords: tuple[float, float] # (x, y) normalized 0-1
     pupil_diameter_mm: float            # Estimated pupil diameter
     screen_brightness_level: float      # Current screen stimulus (0.0 to 1.0)
-    facial_rgb_mean: Tuple[float, float, float] # Mean RGB of forehead/cheek ROI
+    facial_rgb_mean: tuple[float, float, float] # Mean RGB of forehead/cheek ROI
     candidate_speaking: bool            # Contextual audio flag
     keyboard_typing_active: bool        # True if burst typing is occurring
 
@@ -45,7 +45,7 @@ class ForensicAlert:
     confidence: float                   # 0.0 to 1.0
     description: str
     timestamp: float
-    metrics: Dict[str, float] = field(default_factory=dict)
+    metrics: dict[str, float] = field(default_factory=dict)
     event_hash: str = ""
 
     def __post_init__(self):
@@ -72,15 +72,15 @@ class KSTestBaselineEngine:
         self.window_duration = window_duration_sec
 
         self.is_calibrated: bool = False
-        self.start_time: Optional[float] = None
+        self.start_time: float | None = None
 
         # Baseline point cloud (stored during calibration)
-        self.baseline_deviations: List[float] = []
+        self.baseline_deviations: list[float] = []
 
         # Rolling active buffer: list of (timestamp, deviation)
-        self.active_buffer: List[Tuple[float, float]] = []
+        self.active_buffer: list[tuple[float, float]] = []
 
-    def process(self, obs: ForensicObservation) -> Optional[ForensicAlert]:
+    def process(self, obs: ForensicObservation) -> ForensicAlert | None:
         if self.start_time is None:
             self.start_time = obs.timestamp
 
@@ -147,7 +147,7 @@ class WhitespaceFixationDetector:
 
     def __init__(self, window_size_frames: int = 150):
         self.window_size = window_size_frames
-        self.history: List[Tuple[float, float, bool]] = []  # (x, y, is_typing)
+        self.history: list[tuple[float, float, bool]] = []  # (x, y, is_typing)
 
         # Default layout representation: content is center box [0.2 to 0.8 across X and Y]
         # Whitespace zones are side margins (where transparent reading windows are placed)
@@ -156,17 +156,18 @@ class WhitespaceFixationDetector:
     def _is_in_whitespace(self, x: float, y: float) -> bool:
         if x < self.content_bounds["x_min"] or x > self.content_bounds["x_max"]:
             return True
-        if y < self.content_bounds["y_min"] or y > self.content_bounds["y_max"]:
-            return True
-        return False
+        return bool(y < self.content_bounds["y_min"] or y > self.content_bounds["y_max"])
 
-    def process(self, obs: ForensicObservation) -> Optional[ForensicAlert]:
+    def process(self, obs: ForensicObservation) -> ForensicAlert | None:
         x, y = obs.gaze_screen_coords
         self.history.append((x, y, obs.keyboard_typing_active))
         if len(self.history) > self.window_size:
             self.history.pop(0)
 
-        if len(self.history) < 60:
+        # Gate at 80% of the configured window so the detector is reachable
+        # at any wiring (the previous hard-coded 60-frame gate was unreachable
+        # when main.py wired window_size_frames=30).
+        if len(self.history) < max(10, int(self.window_size * 0.8)):
             return None
 
         # Calculate kernel density proportion in whitespace
@@ -217,11 +218,11 @@ class PLRrPPGLivenessEngine:
 
     def __init__(self, challenge_duration_sec: float = 10.0):
         self.duration = challenge_duration_sec
-        self.buffer: List[Tuple[float, float, float, Tuple[float, float, float]]] = []
+        self.buffer: list[tuple[float, float, float, tuple[float, float, float]]] = []
         self._last_fft_time: float = 0.0
         # (timestamp, brightness, pupil_mm, rgb)
 
-    def process(self, obs: ForensicObservation) -> Optional[ForensicAlert]:
+    def process(self, obs: ForensicObservation) -> ForensicAlert | None:
         self.buffer.append((obs.timestamp, obs.screen_brightness_level, obs.pupil_diameter_mm, obs.facial_rgb_mean))
 
         # Keep rolling 10-second window
@@ -243,7 +244,7 @@ class PLRrPPGLivenessEngine:
         plr_latencies = []
 
         for i in range(10, len(self.buffer) - 15):
-            t_prev, b_prev, p_prev, _ = self.buffer[i-1]
+            _t_prev, b_prev, _p_prev, _ = self.buffer[i-1]
             t_curr, b_curr, p_curr, _ = self.buffer[i]
 
             # Step transition: brightness jumps by >= 0.5
@@ -252,7 +253,7 @@ class PLRrPPGLivenessEngine:
                 min_pupil = p_curr
                 min_time = t_curr
                 for j in range(i+1, min(i+15, len(self.buffer))):
-                    tj, bj, pj, _ = self.buffer[j]
+                    tj, _bj, pj, _ = self.buffer[j]
                     if pj < min_pupil:
                         min_pupil = pj
                         min_time = tj
@@ -281,7 +282,12 @@ class PLRrPPGLivenessEngine:
             luminance_clean = luminance - np.mean(luminance)
             window = np.hanning(len(luminance_clean))
             fft_out = np.abs(np.fft.rfft(luminance_clean * window))
-            freqs = np.fft.rfftfreq(len(luminance_clean), d=np.mean(np.diff(timestamps)))
+            # Guard against duplicate timestamps (mean diff == 0 → rfftfreq
+            # divides by zero). Fall back to the mean positive diff, else 1/30s.
+            diffs = np.diff(timestamps)
+            pos = diffs[diffs > 0]
+            dt = float(np.mean(pos)) if len(pos) else (1.0 / 30.0)
+            freqs = np.fft.rfftfreq(len(luminance_clean), d=dt)
 
             # Human heart rate band: 1.0 Hz (60 BPM) to 1.66 Hz (100 BPM)
             valid_idx = np.where((freqs >= 0.9) & (freqs <= 2.2))[0]
@@ -343,7 +349,7 @@ class SimpleKalman1D:
     def __init__(self, q: float = 1e-4, r: float = 1e-2):
         self.q = q
         self.r = r
-        self.x: Optional[float] = None
+        self.x: float | None = None
         self.p: float = 1.0
 
     def update(self, z: float) -> float:
@@ -382,12 +388,12 @@ class KinematicGazeLivenessEngine:
     def __init__(self, challenge_duration_sec: float = 10.0):
         self.duration = challenge_duration_sec
         # Buffer: (timestamp, yaw_deg, pitch_deg, roll_deg, rgb_tuple)
-        self.buffer: List[Tuple[float, float, float, float, Tuple[float, float, float]]] = []
+        self.buffer: list[tuple[float, float, float, float, tuple[float, float, float]]] = []
         self._last_fft_time: float = 0.0
         self.kf_yaw = SimpleKalman1D(q=1e-4, r=1e-2)
         self.kf_pitch = SimpleKalman1D(q=1e-4, r=1e-2)
 
-    def process(self, obs: ForensicObservation) -> Optional[ForensicAlert]:
+    def process(self, obs: ForensicObservation) -> ForensicAlert | None:
         # Extract yaw/pitch from gaze_screen_coords (mapped from pose in main.py)
         # obs.gaze_screen_coords = (0.5 + yaw/100, 0.5 + pitch/100) per main.py L653
         raw_yaw = (obs.gaze_screen_coords[0] - 0.5) * 100.0
@@ -406,8 +412,11 @@ class KinematicGazeLivenessEngine:
         # Keep rolling window
         self.buffer = [item for item in self.buffer if obs.timestamp - item[0] <= self.duration]
 
-        # Need at least ~200 frames (≈7s at 30 FPS) for reliable statistics
-        if len(self.buffer) < 200:
+        # Require enough samples for reliable statistics. The pipeline runs
+        # at ~10 FPS (FrameSkipper), so 200 frames is unreachable inside a
+        # 10s window; gate at ~70% of the maximum frames the window can hold
+        # at 10 FPS, with a floor of 30.
+        if len(self.buffer) < max(30, int(self.duration * 10 * 0.7)):
             return None
 
         # ── 1. Evaluate 3D Euler Angle Micro-Tremor ──

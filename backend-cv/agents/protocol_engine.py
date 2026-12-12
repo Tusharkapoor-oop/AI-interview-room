@@ -27,7 +27,7 @@ import os
 import secrets
 import time
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import ClassVar
 
 
 @dataclass
@@ -48,8 +48,8 @@ class ProtocolEvaluationVerdict:
     auto_submit_triggered: bool
     requires_room_rescan: bool
     screen_brightness_boost_required: bool
-    illumination_lux_command: Optional[float]
-    violations: List[ProtocolViolation] = field(default_factory=list)
+    illumination_lux_command: float | None
+    violations: list[ProtocolViolation] = field(default_factory=list)
     merkle_seal: str = ""
 
 
@@ -62,7 +62,7 @@ class InvitationCodeValidator:
         raw = os.getenv("VALID_INVITATION_CODES", "")
         return {c.strip() for c in raw.split(",") if c.strip()}
 
-    VALID_ROLES = {
+    VALID_ROLES: ClassVar[set[str]] = {
         "software_engineer", "data_scientist", "ml_engineer",
         "product_manager", "devops_engineer", "frontend_engineer"
     }
@@ -72,9 +72,9 @@ class InvitationCodeValidator:
         cls,
         candidate_name: str,
         role: str,
-        invitation_code: Optional[str] = None,
+        invitation_code: str | None = None,
         use_default_ai_code: bool = False
-    ) -> Tuple[bool, str, Dict[str, str]]:
+    ) -> tuple[bool, str, dict[str, str]]:
         if not candidate_name or len(candidate_name.strip()) < 2:
             return False, "Candidate name must be at least 2 characters.", {}
 
@@ -85,11 +85,17 @@ class InvitationCodeValidator:
         effective_code = invitation_code.strip() if invitation_code else ""
 
         codes = cls._valid_codes()
-        if use_default_ai_code or not effective_code:
+        if use_default_ai_code:
             if codes:
                 effective_code = next(iter(codes))
             else:
                 return False, "No valid invitation codes configured.", {}
+        elif not effective_code:
+            # Never auto-fill a valid code when none was supplied — that would
+            # let anyone pass validation whenever a code is configured.
+            if codes:
+                return False, "Invitation code is required.", {}
+            return False, "No valid invitation codes configured.", {}
 
         if codes and effective_code not in codes:
             return False, "Invalid invitation code.", {}
@@ -109,25 +115,37 @@ class Protocol12LayerEngine:
 
     def __init__(self, fps: float = 10.0) -> None:
         self.fps = fps
-        self.violations: List[ProtocolViolation] = []
+        self.violations: list[ProtocolViolation] = []
         self.look_away_frames: int = 0
         self.look_away_duration_sec: float = 0.0
         self.auto_submit_triggered: bool = False
         self.requires_room_rescan: bool = False
-        self.enrolled_face_embedding: Optional[List[float]] = None
+        self.enrolled_face_embedding: list[float] | None = None
+        self._last_seen: dict[tuple[int, str], float] = {}
+        self._dedupe_window_sec = 10.0
 
     def add_violation(self, layer_id: int, layer_name: str, vtype: str, severity: str, desc: str) -> None:
+        # Dedupe per (layer, type): per-frame callers (e.g. layer-1 verify on
+        # every frame) would otherwise grow this list unboundedly and latch
+        # auto-submit after a second of face occlusion.
+        now = time.time()
+        key = (layer_id, vtype)
+        if now - self._last_seen.get(key, -1e18) < self._dedupe_window_sec:
+            return
+        self._last_seen[key] = now
         v = ProtocolViolation(
             layer_id=layer_id,
             layer_name=layer_name,
             violation_type=vtype,
             severity=severity,
             description=desc,
-            timestamp_sec=time.time()
+            timestamp_sec=now
         )
         self.violations.append(v)
-        if len(self.violations) >= 3:
-            self.auto_submit_triggered = True
+        if len(self.violations) > 1000:
+            del self.violations[:-1000]
+        # auto_submit_triggered is derived solely from the windowed strike
+        # rule (evaluate_layer_6_strike_rule) — never latched here.
 
     # ── Layer 1: Face & Mic Testing ──────────────────────────────────────────
     def verify_layer_1_face_and_mic(
@@ -167,7 +185,7 @@ class Protocol12LayerEngine:
     def verify_layer_3_fullscreen_and_extensions(
         self,
         is_fullscreen: bool,
-        detected_extensions: List[str]
+        detected_extensions: list[str]
     ) -> bool:
         if not is_fullscreen:
             self.add_violation(3, "Fullscreen Lockdown", "FULLSCREEN_EXIT", "HIGH",
@@ -204,16 +222,25 @@ class Protocol12LayerEngine:
         return True
 
     # ── Layer 6: 3-Violation Auto-Submit Rule (M-3: 5min time window) ──────
-    def evaluate_layer_6_strike_rule(self, now: float | None = None) -> Tuple[int, bool]:
+    WINDOW_SEC: ClassVar[float] = 300.0  # 5-minute sliding window
+
+    def evaluate_layer_6_strike_rule(self, now: float | None = None) -> tuple[int, bool]:
         """Returns total distinct strikes within the time window and whether auto-submit is triggered."""
         if now is None:
             now = time.time()
-        window = 300.0  # 5-minute sliding window
-        recent = [v for v in self.violations if now - v.timestamp_sec < window]
+        recent = [v for v in self.violations if now - v.timestamp_sec < self.WINDOW_SEC]
         strike_count = len(recent)
-        if strike_count >= 3:
-            self.auto_submit_triggered = True
+        # Recompute (not latch): auto-submit clears once strikes age out of
+        # the 5-minute window.
+        self.auto_submit_triggered = strike_count >= 3
         return strike_count, self.auto_submit_triggered
+
+    def passed_all_layers(self, now: float | None = None) -> bool:
+        """True only when no violations remain inside the 5-minute window —
+        expired strikes no longer block the candidate."""
+        if now is None:
+            now = time.time()
+        return not any(now - v.timestamp_sec < self.WINDOW_SEC for v in self.violations)
 
     # ── Layer 7: Full Face & Ear Visibility + Auto-Brightness Trigger ────────
     def verify_layer_7_face_lux_and_ears(
@@ -221,7 +248,7 @@ class Protocol12LayerEngine:
         ambient_face_lux: float,
         left_ear_visible: bool,
         right_ear_visible: bool
-    ) -> Tuple[bool, bool, Optional[float]]:
+    ) -> tuple[bool, bool, float | None]:
         """If face illumination is low or ears aren't visible, triggers auto screen brightness increase."""
         boost_required = False
         target_lux = None
@@ -259,7 +286,7 @@ class Protocol12LayerEngine:
         self,
         gaze_deviation_deg: float,
         is_speaking: bool = False
-    ) -> Tuple[float, bool]:
+    ) -> tuple[float, bool]:
         """If candidate looks away >25 deg for >=5.0 seconds, cancels question and forces 360 room re-scan."""
         if gaze_deviation_deg > 25.0 and not is_speaking:
             self.look_away_frames += 1
@@ -278,7 +305,7 @@ class Protocol12LayerEngine:
     # ── Layer 10: Continuous Identity Verification ───────────────────────────
     def verify_layer_10_identity(
         self,
-        current_embedding: List[float]
+        current_embedding: list[float]
     ) -> bool:
         if self.enrolled_face_embedding is None:
             self.enrolled_face_embedding = current_embedding

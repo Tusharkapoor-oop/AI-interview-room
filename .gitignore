@@ -23,6 +23,7 @@ frontend/dist/
 .vscode/
 *.swp
 *.swo
+.claude/settings.local.json
 
 # OS
 .DS_Store

@@ -9,8 +9,7 @@ Paper §8 Layer 2: Continuous Verification
 import logging
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import UTC, datetime
 
 log = logging.getLogger("aegis.continuous_verifier")
 
@@ -21,7 +20,7 @@ class VerifierEvent:
     severity: str
     description: str
     confidence: float = 0.8
-    timestamp: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    timestamp: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
 class ContinuousVerifier:
     """
@@ -34,9 +33,10 @@ class ContinuousVerifier:
 
     FACE_CONSECUTIVE_FAIL_LIMIT = 15  # ~0.5s at 30fps before alerting
 
-    def __init__(self, session_id: str, enrolled_face_hash: Optional[str] = None):
+    def __init__(self, session_id: str, enrolled_face_hash: str | None = None):
         self.session_id = session_id
         self.enrolled_hash = enrolled_face_hash
+        self.enrolled_embedding: list[float] | None = None
         self.last_liveness_ts = time.time()
         self.face_history = []
         self.events_emitted = []
@@ -44,7 +44,7 @@ class ContinuousVerifier:
 
         log.info("[ContinuousVerifier] Initialized for session %s", session_id)
 
-    def check_liveness_schedule(self) -> Optional[VerifierEvent]:
+    def check_liveness_schedule(self) -> VerifierEvent | None:
         """Check if 8 minutes have elapsed and a liveness challenge is due."""
         now = time.time()
         elapsed = now - self.last_liveness_ts
@@ -58,7 +58,7 @@ class ContinuousVerifier:
             )
         return None
 
-    def process_face_telemetry(self, face_detected: bool, pose: dict) -> Optional[VerifierEvent]:
+    def process_face_telemetry(self, face_detected: bool, pose: dict) -> VerifierEvent | None:
         """
         Analyze continuous face telemetry from a frame.
         Flags sudden absence of face or high pose deviations that indicate spoofing.
@@ -77,7 +77,7 @@ class ContinuousVerifier:
         self._face_fail_count = max(0, self._face_fail_count - 2)
         return None
 
-    def record_liveness_completion(self, passed: bool, score: float) -> Optional[VerifierEvent]:
+    def record_liveness_completion(self, passed: bool, score: float) -> VerifierEvent | None:
         """Records the result of an active liveness challenge."""
         self.last_liveness_ts = time.time()
         if not passed:
@@ -92,7 +92,11 @@ class ContinuousVerifier:
     @staticmethod
     def cosine_similarity(v1: list[float], v2: list[float]) -> float:
         import math
-        n = min(len(v1), len(v2))
+        if len(v1) != len(v2):
+            # Mismatched dimensions are not comparable — never silently
+            # truncate to a shared prefix (that would compare unrelated data).
+            return 0.0
+        n = len(v1)
         if n == 0:
             return 0.0
         dot = sum(v1[i] * v2[i] for i in range(n))
@@ -102,11 +106,16 @@ class ContinuousVerifier:
             return 0.0
         return dot / (m1 * m2)
 
-    def verify_face_embedding_consistency(self, current_embedding: list[float], threshold: float = 0.65) -> Optional[VerifierEvent]:
+    def verify_face_embedding_consistency(self, current_embedding: list[float], threshold: float = 0.65) -> VerifierEvent | None:
         """Compare current frame face embedding against enrolled baseline via cosine similarity."""
         if not current_embedding:
             return None
-        if not hasattr(self, 'enrolled_embedding') or self.enrolled_embedding is None:
+        if self.enrolled_embedding is None:
+            self.enrolled_embedding = list(current_embedding)
+            return None
+        if len(self.enrolled_embedding) != len(current_embedding):
+            # Dimension mismatch: cannot compare. Re-enroll rather than
+            # emitting a false-positive consistency failure.
             self.enrolled_embedding = list(current_embedding)
             return None
         sim = self.cosine_similarity(self.enrolled_embedding, current_embedding)
@@ -119,7 +128,7 @@ class ContinuousVerifier:
             )
         return None
 
-    def verify_voice_consistency(self, current_audio_rms: float, is_speaking: bool, pitch_freq: Optional[float] = None) -> Optional[VerifierEvent]:
+    def verify_voice_consistency(self, current_audio_rms: float, is_speaking: bool, pitch_freq: float | None = None) -> VerifierEvent | None:
         """Perform real Voice Activity Detection (VAD) and voice consistency verification."""
         if not hasattr(self, '_audio_energy_history'):
             self._audio_energy_history = []

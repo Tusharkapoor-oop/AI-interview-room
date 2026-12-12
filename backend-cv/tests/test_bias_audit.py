@@ -19,8 +19,8 @@ import random
 
 import pytest
 
-from agents.liveness_agent import LivenessAgentEvaluator
 from agents.gaze_agent import GazeAgentEvaluator
+from agents.liveness_agent import LivenessAgentEvaluator
 
 SEED = 42
 N_TRIALS = 50

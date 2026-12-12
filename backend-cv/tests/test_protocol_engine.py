@@ -23,10 +23,10 @@ def test_invitation_code_default_ai_passkey():
 
 
 def test_invitation_code_invalid_role_or_missing_code():
-    valid, msg, _ = InvitationCodeValidator.validate_entry("John Doe", "invalid_role")
+    valid, _msg, _ = InvitationCodeValidator.validate_entry("John Doe", "invalid_role")
     assert valid is False
 
-    valid2, msg2, _ = InvitationCodeValidator.validate_entry("John Doe", "software_engineer", invitation_code="")
+    valid2, _msg2, _ = InvitationCodeValidator.validate_entry("John Doe", "software_engineer", invitation_code="")
     assert valid2 is False
 
 

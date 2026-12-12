@@ -1,5 +1,6 @@
 import math
-from typing import List, Dict, Any, Tuple
+from typing import Any
+
 from .ks_test import kolmogorov_smirnov_2samp
 
 
@@ -31,8 +32,8 @@ class GazeAgentEvaluator:
 
     def __init__(
         self,
-        active_ui_regions: List[Tuple[float, float, float, float]] = None,
-        overlay_regions: List[Tuple[float, float, float, float]] = None,
+        active_ui_regions: list[tuple[float, float, float, float]] | None = None,
+        overlay_regions: list[tuple[float, float, float, float]] | None = None,
         cluster_radius_threshold: float = 0.08,
         min_cluster_duration_ms: float = 1200.0,
         violation_ratio_threshold: float = 0.25,
@@ -74,10 +75,10 @@ class GazeAgentEvaluator:
 
     def evaluate_fixation_stream(
         self,
-        fixations: List[GazeFixationPoint],
-        enrollment_x: List[float] = None,
-        enrollment_y: List[float] = None,
-    ) -> Dict[str, Any]:
+        fixations: list[GazeFixationPoint],
+        enrollment_x: list[float] | None = None,
+        enrollment_y: list[float] | None = None,
+    ) -> dict[str, Any]:
         if not fixations:
             return {
                 "total_fixations": 0,
@@ -103,7 +104,7 @@ class GazeAgentEvaluator:
 
         overlay_fixations = [f for f in fixations if self.is_in_overlay_region(f.x, f.y)]
 
-        clusters: List[List[GazeFixationPoint]] = []
+        clusters: list[list[GazeFixationPoint]] = []
         for point in whitespace_fixations:
             assigned = False
             for cluster in clusters:
@@ -122,7 +123,7 @@ class GazeAgentEvaluator:
         ]
 
         # === NEW: Overlay-specific clustering ===
-        overlay_clusters: List[List[GazeFixationPoint]] = []
+        overlay_clusters: list[list[GazeFixationPoint]] = []
         for point in overlay_fixations:
             assigned = False
             for cluster in overlay_clusters:
@@ -228,7 +229,7 @@ class GazeAgentEvaluator:
             ),
         }
 
-    def evaluate_lag_loop(self, answers: List[AnswerEvent]) -> Dict[str, Any]:
+    def evaluate_lag_loop(self, answers: list[AnswerEvent]) -> dict[str, Any]:
         if len(answers) < 4:
             return {
                 "samples": len(answers),
@@ -263,9 +264,12 @@ class GazeAgentEvaluator:
         if den_d > 0 and den_l > 0:
             correlation = num / math.sqrt(den_d * den_l)
 
+        # Lag-loop signature: high mean latency, LOW variance, and WEAK
+        # difficulty→latency correlation (|corr| small). Strong positive
+        # correlation is NORMAL thinking behavior and must not flag.
         lag_loop_detected = (
             mean_latency >= self.lag_loop_min_latency_s
-            and correlation >= self.lag_loop_correlation_threshold
+            and abs(correlation) <= abs(self.lag_loop_correlation_threshold)
             and latency_std <= mean_latency * 0.4
         )
 
@@ -285,8 +289,15 @@ class GazeAgentEvaluator:
             ),
         }
 
-    def evaluate_plr_latency(self, light_change_timestamps: List[float], pupil_diameter_timestamps: List[float],
-                             pupil_diameters: List[float]) -> Dict[str, Any]:
+    def evaluate_plr_latency(self, light_change_timestamps: list[float], pupil_diameter_timestamps: list[float],
+                             pupil_diameters: list[float]) -> dict[str, Any]:
+        if len(pupil_diameters) != len(pupil_diameter_timestamps):
+            return {
+                "plr_latency_ms": None,
+                "plr_latency_plausible": False,
+                "risk_score": 0.0,
+                "explanation": "Misaligned pupil diameter/timestamp series — PLR latency not evaluated.",
+            }
         if len(light_change_timestamps) < 1 or len(pupil_diameters) < 5:
             return {
                 "plr_latency_ms": None,
@@ -297,7 +308,11 @@ class GazeAgentEvaluator:
 
         latencies_ms = []
         for change_ts in light_change_timestamps:
+            # Only consider constrictions at/after the stimulus; a pre-stimulus
+            # noise drop must not mask the genuine response (or poison it).
             for i in range(1, len(pupil_diameters)):
+                if pupil_diameter_timestamps[i] < change_ts:
+                    continue
                 if pupil_diameters[i] < pupil_diameters[i - 1] * 0.95:
                     reaction_ts = pupil_diameter_timestamps[i]
                     latency_ms = (reaction_ts - change_ts) * 1000.0

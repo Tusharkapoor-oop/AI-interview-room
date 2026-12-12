@@ -49,7 +49,11 @@ export default function AudioWaveform({ active = true, color = '#3b82f6', barCou
       grad.addColorStop(1, `${color}44`);
 
       ctx.beginPath();
-      ctx.roundRect(x, y, barW, barH, 3);
+      if (typeof ctx.roundRect === 'function') {
+        ctx.roundRect(x, y, barW, barH, 3);
+      } else {
+        ctx.rect(x, y, barW, barH);
+      }
       ctx.fillStyle = grad;
       ctx.fill();
 
@@ -104,7 +108,11 @@ export default function AudioWaveform({ active = true, color = '#3b82f6', barCou
           const x = i * (barW + gap);
           const y = (h - barH) / 2;
           ctx.beginPath();
-          ctx.roundRect(x, y, barW, barH, 2);
+          if (typeof ctx.roundRect === 'function') {
+            ctx.roundRect(x, y, barW, barH, 2);
+          } else {
+            ctx.rect(x, y, barW, barH);
+          }
           ctx.fillStyle = `${color}44`;
           ctx.fill();
         }

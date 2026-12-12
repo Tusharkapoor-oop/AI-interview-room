@@ -9,11 +9,11 @@ Implements paper §4.4 & specification Section 3:
   - Legal Compliance Check (EU AI Act Art. 5(1)(f), GDPR Art. 22), False Positive Analysis, and Attack Surface Review.
 """
 
+import logging
 import math
 import time
-import logging
 from dataclasses import dataclass
-from typing import Dict, List, Tuple, Optional
+
 import numpy as np
 
 log = logging.getLogger("aegis.gaze_benchmark")
@@ -24,23 +24,23 @@ log = logging.getLogger("aegis.gaze_benchmark")
 class GazeObservation:
     """Raw observation from FaceMesh/Iris extraction pipeline."""
     timestamp: float
-    iris_center_2d: Tuple[float, float]     # Normalized pixel coordinates (0-1, 0-1)
+    iris_center_2d: tuple[float, float]     # Normalized pixel coordinates (0-1, 0-1)
     iris_pixel_width: float                 # Width of iris in pixels
-    head_euler: Tuple[float, float, float]  # Pitch, Yaw, Roll in degrees
-    mouse_coords: Tuple[float, float]       # Normalized mouse coordinates (0-1, 0-1)
-    ground_truth_screen: Optional[Tuple[float, float]] = None # For empirical benchmarking
-    ground_truth_angle: Optional[float] = None                # For angular benchmarking
+    head_euler: tuple[float, float, float]  # Pitch, Yaw, Roll in degrees
+    mouse_coords: tuple[float, float]       # Normalized mouse coordinates (0-1, 0-1)
+    ground_truth_screen: tuple[float, float] | None = None # For empirical benchmarking
+    ground_truth_angle: float | None = None                # For angular benchmarking
 
 
 @dataclass
 class GazeEstimate:
     """Standardized output estimate from any Gaze Engine."""
     timestamp: float
-    gaze_vector_3d: Tuple[float, float, float]  # Unit vector [gx, gy, gz]
+    gaze_vector_3d: tuple[float, float, float]  # Unit vector [gx, gy, gz]
     pitch_deg: float
     yaw_deg: float
     depth_mm: float                             # Estimated eye distance from camera lens
-    screen_coords: Tuple[float, float]          # Estimated screen intersection (0-1, 0-1)
+    screen_coords: tuple[float, float]          # Estimated screen intersection (0-1, 0-1)
     angular_deviation_deg: float                # Deviation from camera optical axis [0, 0, 1]
     latency_ms: float
     engine_name: str
@@ -97,7 +97,7 @@ class ApproachAKalmanGaze:
         # Measurement noise covariance R: diag(0.05, 0.05)
         self.R = np.diag([0.05, 0.05])
 
-        self.last_timestamp: Optional[float] = None
+        self.last_timestamp: float | None = None
 
     def process_observation(self, obs: GazeObservation) -> GazeEstimate:
         t0 = time.perf_counter()
@@ -283,7 +283,7 @@ class EmpiricalGazeBenchmark:
         self.engine_a = ApproachAKalmanGaze()
         self.engine_b = ApproachBL2CSNetScreenMLP()
 
-    def _generate_synthetic_condition(self, condition_name: str, count: int = 150) -> List[GazeObservation]:
+    def _generate_synthetic_condition(self, condition_name: str, count: int = 150) -> list[GazeObservation]:
         samples = []
         t = 0.0
         np.random.seed(hash(condition_name) % (2**32))
@@ -339,7 +339,7 @@ class EmpiricalGazeBenchmark:
 
         return samples
 
-    def run_benchmark(self) -> Dict[str, List[BenchmarkResult]]:
+    def run_benchmark(self) -> dict[str, list[BenchmarkResult]]:
         conditions = [
             "Controlled Studio (500 lux)",
             "Low-Light (<50 lux)",
@@ -348,7 +348,7 @@ class EmpiricalGazeBenchmark:
             "Real-World Internship Room"
         ]
 
-        results: Dict[str, List[BenchmarkResult]] = {}
+        results: dict[str, list[BenchmarkResult]] = {}
 
         for cond in conditions:
             observations = self._generate_synthetic_condition(cond, count=200)
@@ -412,7 +412,7 @@ class EmpiricalGazeBenchmark:
 
         return results
 
-    def print_benchmark_report(self, results: Dict[str, List[BenchmarkResult]]):
+    def print_benchmark_report(self, results: dict[str, list[BenchmarkResult]]):
         print("\n" + "="*96)
         print(" [REPORT] AEGIS v4.0 SIDE-BY-SIDE DUAL GAZE BENCHMARK REPORT (EMPIRICAL VERIFICATION)")
         print("="*96)

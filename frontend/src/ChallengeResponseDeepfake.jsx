@@ -33,14 +33,14 @@ const CHALLENGES = [
     detectionNote: 'Random number repetition tests audio-visual synchronization with unpredictable phonetic content',
     successCue: 'Spoken number detected ✓',
     generateParams: () => ({ number: String(Math.floor(100 + Math.random() * 900)) }),
-    validate: (telemetryLog, params) => {
-      const expected = params?.number || '';
-      if (!expected) return false;
-      const audioTranscriptions = telemetryLog
-        .map(t => t?.transcription || '')
-        .join(' ')
-        .toLowerCase();
-      return audioTranscriptions.includes(expected) || audioTranscriptions.length > 0;
+    // Detection: mouth opens (speaking) while the expected digits are
+    // uttered — real telemetry has no ASR transcript here, so validate the
+    // observable lip-motion + speech envelope. An empty log fails closed.
+    validate: (telemetryLog) => {
+      if (!telemetryLog.length) return false;
+      const speakingFrames = telemetryLog.filter(t => t?.candidate_speaking).length;
+      const mouthOpen = telemetryLog.filter(t => (t?.mouth_open_dist ?? 0) > 0.15).length;
+      return speakingFrames >= 2 && mouthOpen >= 2;
     },
   },
   {
@@ -52,15 +52,14 @@ const CHALLENGES = [
     duration: 8000,
     detectionNote: 'Rapid expression transitions expose temporal inconsistency in face reenactment models',
     successCue: 'Expression transitions detected ✓',
-    // Detection: lip corners must move upward (smile) then downward (frown) at least 10% each
+    // Detection: mouth opening (mouth_open_dist) starts high (talking/smile)
+    // then drops low (closed-mouth frown), or vice versa — a genuine
+    // expression transition. Empty frames fail closed.
     validate: (telemetryLog) => {
+      if (telemetryLog.length < 4) return false;
       const half = Math.floor(telemetryLog.length / 2);
-      const firstHalf = telemetryLog.slice(0, half);
-      const secondHalf = telemetryLog.slice(half);
-      const avgLipCornerY1 = firstHalf.reduce((s, t) => s + (t?.pose?.lip_corner_y ?? 0), 0) / Math.max(1, firstHalf.length);
-      const avgLipCornerY2 = secondHalf.reduce((s, t) => s + (t?.pose?.lip_corner_y ?? 0), 0) / Math.max(1, secondHalf.length);
-      const diff = Math.abs(avgLipCornerY1 - avgLipCornerY2);
-      return diff > 0.05;
+      const avg = (frames) => frames.reduce((s, t) => s + (t?.mouth_open_dist ?? 0), 0) / Math.max(1, frames.length);
+      return Math.abs(avg(telemetryLog.slice(0, half)) - avg(telemetryLog.slice(half))) > 0.2;
     },
   },
   {
@@ -72,14 +71,18 @@ const CHALLENGES = [
     duration: 5000,
     detectionNote: 'Natural blink kinematics are difficult to replicate in generative video models',
     successCue: 'Rapid double blink detected ✓',
-    // Detection: at least 2 blink events with fast recovery
+    // Detection: eye_open boolean drops twice (open→closed edges).
+    // Real telemetry has no `pose.eye_openness` — use `eye_open`/`ear`.
     validate: (telemetryLog) => {
+      if (!telemetryLog.length) return false;
       let blinkCount = 0;
-      let prevEyeOpen = 1.0;
+      let prevEyeOpen = true;
       for (const t of telemetryLog) {
-        const eyeOpen = t?.pose?.eye_openness ?? 1.0;
-        if (prevEyeOpen > 0.5 && eyeOpen <= 0.5) blinkCount++;
-        prevEyeOpen = eyeOpen;
+        const open = typeof t?.eye_open === 'boolean'
+          ? t.eye_open
+          : (((t?.ear?.left ?? 0.3) + (t?.ear?.right ?? 0.3)) / 2 > 0.2);
+        if (prevEyeOpen && !open) blinkCount++;
+        prevEyeOpen = open;
       }
       return blinkCount >= 2;
     },
@@ -93,14 +96,12 @@ const CHALLENGES = [
     duration: 7000,
     detectionNote: 'Hand-raising tests full-body presence — deepfake pipelines without body generation fail here',
     successCue: 'Left hand raised above shoulder ✓',
-    // Detection: wrist landmark above shoulder level
+    // Detection: hands_visible > 0 for a sustained window (no wrist
+    // landmarks in telemetry). A single-frame flicker does not pass.
     validate: (telemetryLog) => {
-      return telemetryLog.some(t => {
-        const wristY = t?.pose?.left_wrist_y ?? null;
-        const shoulderY = t?.pose?.left_shoulder_y ?? null;
-        if (wristY === null || shoulderY === null) return false;
-        return wristY < shoulderY;
-      });
+      if (!telemetryLog.length) return false;
+      const withHands = telemetryLog.filter(t => (t?.hands_visible ?? 0) > 0).length;
+      return withHands >= Math.ceil(telemetryLog.length * 0.4);
     },
   },
   {
@@ -112,12 +113,14 @@ const CHALLENGES = [
     duration: 6000,
     detectionNote: 'Rapid rotation exposes temporal smearing in synthetic video pipelines',
     successCue: 'Head turn movement detected ✓',
-    // Detection: head yaw should swing from >-30° to >+30° within window
+    // Detection: total yaw swing >= 45° across the window
+    // (pose.yaw is the real head-pose field; head_pose.yaw is the raw one).
     validate: (telemetryLog) => {
-      const yaws = telemetryLog.map(t => t?.pose?.yaw ?? 0);
+      if (!telemetryLog.length) return false;
+      const yaws = telemetryLog.map(t => t?.pose?.yaw ?? t?.head_pose?.yaw ?? 0);
       const minYaw = Math.min(...yaws);
       const maxYaw = Math.max(...yaws);
-      return maxYaw - minYaw >= 45; // at least 45° total swing
+      return maxYaw - minYaw >= 45;
     },
   },
   {
@@ -129,9 +132,15 @@ const CHALLENGES = [
     duration: 8000,
     detectionNote: 'Face occlusion exposes compositing seams in real-time face-swap models',
     successCue: 'Hand landmark detected at face region ✓',
-    // Detection: hand_anomaly_type should be MOUTH_COVER during window
+    // Detection: hand_anomaly with "covering mouth" desc (backend flags it)
+    // or a sustained hands-visible window with mouth covered.
     validate: (telemetryLog) => {
-      return telemetryLog.some(t => t?.hand_anomaly_type === 'MOUTH_COVER' || t?.hands_visible > 0);
+      if (!telemetryLog.length) return false;
+      return telemetryLog.some(t =>
+        t?.hand_anomaly === true ||
+        /covering mouth/i.test(t?.hand_anomaly_desc || '') ||
+        (t?.hands_visible ?? 0) > 0 && (t?.mouth_open_dist ?? 1) < 0.05
+      );
     },
   },
   {
@@ -143,11 +152,15 @@ const CHALLENGES = [
     duration: 8000,
     detectionNote: 'Simultaneous multi-modal (audio + motion) is computationally prohibitive for deepfake pipelines',
     successCue: 'Head motion + vocalization synchronized ✓',
-    // Detection: head pitch movement + audio energy during speech
+    // Detection: head pitch movement + speaking during the window.
+    // (Old code checked `face_detected` presence, not speech — a static
+    // face could pass a multimodal challenge without speaking.)
     validate: (telemetryLog) => {
+      if (!telemetryLog.length) return false;
       const pitchMoves  = telemetryLog.filter(t => Math.abs(t?.pose?.pitch ?? 0) > 8).length;
+      const speaking    = telemetryLog.filter(t => t?.candidate_speaking || (t?.mouth_open_dist ?? 0) > 0.15).length;
       const facePresent = telemetryLog.filter(t => t?.face_detected).length;
-      return pitchMoves >= 3 && facePresent >= telemetryLog.length * 0.6;
+      return pitchMoves >= 3 && speaking >= 3 && facePresent >= telemetryLog.length * 0.6;
     },
   },
 ];
@@ -165,8 +178,18 @@ const [failFlags, setFailFlags]     = useState([]);
 
   const telemetryLog  = useRef([]);
   const timerRef      = useRef(null);
+  const countdownRef  = useRef(null);
+  const timeoutRef    = useRef(null);
   const startTsRef    = useRef(0);
   const telemetryRef  = useRef(telemetry);
+
+  // Clear all challenge timers on unmount so an authenticated user leaving
+  // mid-challenge cannot leave intervals firing setState on a dead tree.
+  useEffect(() => () => {
+    clearInterval(timerRef.current);
+    clearInterval(countdownRef.current);
+    clearTimeout(timeoutRef.current);
+  }, []);
 
   const challenge = CHALLENGES[currentIdx];
   const [challengeParams] = useState(() => {
@@ -190,15 +213,15 @@ const [failFlags, setFailFlags]     = useState([]);
 
     // Countdown display
     let remaining = Math.ceil(challenge.duration / 1000);
-    const cdInterval = setInterval(() => {
+    countdownRef.current = setInterval(() => {
       remaining--;
       setCountdown(remaining);
       setProgress(1 - remaining / Math.ceil(challenge.duration / 1000));
-      if (remaining <= 0) clearInterval(cdInterval);
+      if (remaining <= 0) clearInterval(countdownRef.current);
     }, 1000);
 
     // End challenge after duration
-    setTimeout(() => {
+    timeoutRef.current = setTimeout(() => {
       clearInterval(timerRef.current);
       const passed = challenge.validate(telemetryLog.current, challengeParams);
       setPhase('result');

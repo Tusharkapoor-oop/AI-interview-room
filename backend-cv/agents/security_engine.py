@@ -16,7 +16,6 @@ import math
 from collections import deque
 from dataclasses import dataclass, field
 from statistics import mean
-from typing import Dict, List, Optional, Tuple
 
 
 @dataclass
@@ -27,7 +26,7 @@ class SecurityEvent:
     severity: str
     description: str
     confidence: float
-    metadata: Dict[str, float] = field(default_factory=dict)
+    metadata: dict[str, float] = field(default_factory=dict)
 
 
 class KSAnomalyDetector:
@@ -36,17 +35,17 @@ class KSAnomalyDetector:
     def __init__(self, p_threshold: float = 0.05, ks_threshold: float = 0.35) -> None:
         self.p_threshold = p_threshold
         self.ks_threshold = ks_threshold
-        self.baseline: List[float] = []
+        self.baseline: list[float] = []
 
-    def fit_baseline(self, values: List[float]) -> None:
+    def fit_baseline(self, values: list[float]) -> None:
         if not values:
             raise ValueError("baseline values cannot be empty")
         self.baseline = sorted(float(v) for v in values)
 
-    def _cdf(self, values: List[float], x: float) -> float:
+    def _cdf(self, values: list[float], x: float) -> float:
         return sum(1 for v in values if v <= x) / len(values)
 
-    def _ks_statistic(self, sample: List[float]) -> float:
+    def _ks_statistic(self, sample: list[float]) -> float:
         sample_sorted = sorted(float(v) for v in sample)
         n1 = len(self.baseline)
         n2 = len(sample_sorted)
@@ -61,11 +60,10 @@ class KSAnomalyDetector:
             else:
                 j += 1
             candidate = abs(i / n1 - j / n2)
-            if candidate > statistic:
-                statistic = candidate
+            statistic = max(statistic, candidate)
         return statistic
 
-    def is_anomalous(self, sample: List[float]) -> bool:
+    def is_anomalous(self, sample: list[float]) -> bool:
         if not self.baseline:
             raise ValueError("baseline was not fitted")
         if not sample:
@@ -92,7 +90,7 @@ class HybridGazeTracker:
 
     def __init__(self) -> None:
         self._history: deque = deque(maxlen=12)
-        self._smoothed: Tuple[float, float] = (0.0, 0.0)
+        self._smoothed: tuple[float, float] = (0.0, 0.0)
 
     def update_gaze(
         self,
@@ -101,7 +99,7 @@ class HybridGazeTracker:
         nose_x: float,
         nose_y: float,
         depth: float,
-    ) -> Dict[str, float]:
+    ) -> dict[str, float]:
         if not 0.0 <= nose_x <= 1.0 or not 0.0 <= nose_y <= 1.0:
             raise ValueError("nose coordinates must be normalized to [0, 1]")
         if depth <= 0.0:
@@ -132,7 +130,7 @@ class HybridGazeTracker:
             "confidence": round(confidence, 4),
         }
 
-    def latest_estimate(self) -> Dict[str, float]:
+    def latest_estimate(self) -> dict[str, float]:
         if not self._history:
             return {"screen_x": 0.5, "screen_y": 0.5, "confidence": 0.0}
         return {
@@ -147,24 +145,38 @@ class GestureRecognitionEngine:
 
     def __init__(self) -> None:
         self._history: deque = deque(maxlen=80)
-        self._gesture_counts: Dict[str, int] = {}
+        self._gesture_counts: dict[str, int] = {}
 
     def update_frame(
         self,
-        left_wrist: Optional[Dict[str, float]],
-        right_wrist: Optional[Dict[str, float]],
-        head_pitch: float,
-        head_yaw: float,
-        face_count: int,
-    ) -> Optional[SecurityEvent]:
+        left_wrist=None,
+        right_wrist=None,
+        head_pitch: float = 0.0,
+        head_yaw: float = 0.0,
+        face_count: int = 1,
+    ) -> SecurityEvent | None:
         if left_wrist is None and right_wrist is None:
             return None
 
-        features: Dict[str, float] = {
-            "left_wrist_x": float(left_wrist.get("x", 0.0)) if left_wrist else 0.0,
-            "left_wrist_y": float(left_wrist.get("y", 0.0)) if left_wrist else 0.0,
-            "right_wrist_x": float(right_wrist.get("x", 0.0)) if right_wrist else 0.0,
-            "right_wrist_y": float(right_wrist.get("y", 0.0)) if right_wrist else 0.0,
+        def _xy(wrist) -> tuple[float, float]:
+            # Accept dict ({x,y}) or sequence ([x,y,...]) landmarks.
+            if wrist is None:
+                return 0.0, 0.0
+            if isinstance(wrist, dict):
+                return float(wrist.get("x", 0.0) or 0.0), float(wrist.get("y", 0.0) or 0.0)
+            try:
+                seq = list(wrist)
+                return float(seq[0]), float(seq[1])
+            except Exception:
+                return 0.0, 0.0
+
+        lx, ly = _xy(left_wrist)
+        rx, ry = _xy(right_wrist)
+        features: dict[str, float] = {
+            "left_wrist_x": lx,
+            "left_wrist_y": ly,
+            "right_wrist_x": rx,
+            "right_wrist_y": ry,
             "head_pitch": float(head_pitch),
             "head_yaw": float(head_yaw),
             "face_count": float(face_count),
@@ -183,6 +195,9 @@ class GestureRecognitionEngine:
                 gesture = "hand_to_ear"
                 self._gesture_counts[gesture] = self._gesture_counts.get(gesture, 0) + 1
                 if self._gesture_counts[gesture] >= 3:
+                    # Reset after emitting so a sustained pose doesn't fire
+                    # an event on every subsequent frame.
+                    self._gesture_counts[gesture] = 0
                     return SecurityEvent(
                         event_type="gesture",
                         severity="HIGH",
@@ -195,6 +210,7 @@ class GestureRecognitionEngine:
             gesture = "multi_person"
             self._gesture_counts[gesture] = self._gesture_counts.get(gesture, 0) + 1
             if self._gesture_counts[gesture] >= 3:
+                self._gesture_counts[gesture] = 0  # cooldown — don't refire every frame
                 return SecurityEvent(
                     event_type="gesture",
                     severity="CRITICAL",
@@ -215,14 +231,14 @@ class LivenessVerifier:
     """PLR/rPPG-style liveness verifier with deterministic scoring."""
 
     def __init__(self) -> None:
-        self._scores: List[float] = []
+        self._scores: list[float] = []
 
     def evaluate(
         self,
         pupil_response_latency_ms: float,
         bpm: float,
         signal_quality: float,
-    ) -> Dict[str, object]:
+    ) -> dict[str, object]:
         if not 0.0 <= signal_quality <= 1.0:
             raise ValueError("signal_quality must be within [0, 1]")
         if bpm <= 0.0:

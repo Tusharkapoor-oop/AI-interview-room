@@ -105,6 +105,10 @@ export const useAegisStore = create((set, get) => ({
       get().triggerMandatoryLockdown(
         `INTEGRITY COMPROMISE (Server Authoritative Score ${clamped}% < 40% strict threshold).`
       );
+    } else if (get()._lockdownFired && clamped >= 100) {
+      // A live server score of 100 means the server has cleared the session;
+      // release the lockdown so a false-positive dip can't brick the room.
+      get().resetMandatoryLockdown();
     }
   },
   updateIntegrityScore: () => {
@@ -249,6 +253,11 @@ export const useAegisStore = create((set, get) => ({
   // Internal camera stream (not window global)
   _cameraStream: null,
   _setCameraStream: (s) => set({ _cameraStream: s }),
+
+  // Shared display (screen-share) stream acquired during onboarding checks —
+  // CommandCenter reads it from the store instead of a window global.
+  _screenStream: null,
+  _setScreenStream: (s) => set({ _screenStream: s }),
 }));
 
 // Camera stream stored in Zustand (not window global) — SSR-safe, race-condition-free

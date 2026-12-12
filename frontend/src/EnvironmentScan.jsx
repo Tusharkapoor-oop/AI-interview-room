@@ -30,7 +30,7 @@ function ScanStep({ step, onCapture }) {
       });
     }, 1000);
     return () => clearInterval(t);
-  }, []);
+  }, [onCapture]);
 
   return (
     <div style={{ textAlign: 'center' }}>
@@ -78,7 +78,7 @@ export default function EnvironmentScan() {
         setReady(true);
       })
       .catch(() => showToast('Camera required for environment scan.', 'error'));
-  }, []);
+  }, [showToast]);
 
   const captureFrame = () => {
     if (!videoRef.current || !canvasRef.current) return;
@@ -247,7 +247,7 @@ export default function EnvironmentScan() {
                   </button>
                   <div style={{ padding: 16, background: 'rgba(239,68,68,0.1)', border: '1px solid var(--aegis-red)', borderRadius: 'var(--r-md)', textAlign: 'center' }}>
                     <div style={{ fontSize: '0.85rem', fontWeight: 800, color: 'var(--aegis-red)', marginBottom: 6 }}>ENVIRONMENT ANOMALY FLAGGED</div>
-                    <button className="btn-secondary" style={{ width: '100%' }} onClick={() => { setDone(false); setFrames([]); setAnalysis(null); }}>
+                    <button className="btn-secondary" style={{ width: '100%' }} onClick={() => { setDone(false); setFrames([]); setAnalysis(null); setStepIdx(0); setScanning(false); }}>
                       🔄 Retry 360° Room Scan
                     </button>
                   </div>

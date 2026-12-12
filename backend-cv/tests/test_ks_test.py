@@ -1,4 +1,4 @@
-from agents.ks_test import kolmogorov_smirnov_2samp, evaluate_baseline_divergence
+from agents.ks_test import evaluate_baseline_divergence, kolmogorov_smirnov_2samp
 
 
 def test_ks_test_identical_distributions():
@@ -11,7 +11,7 @@ def test_ks_test_identical_distributions():
 def test_ks_test_shifted_distributions():
     sample1 = [0.0, 0.1, 0.2, 0.3, 0.4]
     sample2 = [5.0, 5.1, 5.2, 5.3, 5.4]
-    d_stat, p_value = kolmogorov_smirnov_2samp(sample1, sample2)
+    d_stat, _p_value = kolmogorov_smirnov_2samp(sample1, sample2)
     assert d_stat >= 0.8
 
 

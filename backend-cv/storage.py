@@ -1,5 +1,4 @@
 import os
-from typing import Optional
 
 import boto3
 from botocore.config import Config
@@ -38,7 +37,7 @@ class S3Storage:
         )
         return key
 
-    def upload_file(self, key: str, filepath: str, content_type: Optional[str] = None) -> str:
+    def upload_file(self, key: str, filepath: str, content_type: str | None = None) -> str:
         client = self._get_client()
         extra_args = {"ServerSideEncryption": "AES256"}
         if content_type:

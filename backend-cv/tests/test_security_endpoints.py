@@ -1,7 +1,11 @@
 """Tests for auth security, rate limiting, and WebSocket security."""
 
 from agents.fusion import FusionEngine
-from agents.security_engine import HybridGazeTracker, KSAnomalyDetector, LivenessVerifier
+from agents.security_engine import (
+    HybridGazeTracker,
+    KSAnomalyDetector,
+    LivenessVerifier,
+)
 
 
 def test_rate_limiter_rejects_excessive_requests():

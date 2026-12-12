@@ -109,6 +109,7 @@ export default function ArtifactViewer({ sessionId }) {
   const [artifacts, setArtifacts] = useState([]);
   const [loading, setLoading]     = useState(true);
   const [error, setError]         = useState(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -117,7 +118,10 @@ export default function ArtifactViewer({ sessionId }) {
       setLoading(true);
       setError(null);
       try {
-        const resp = await fetch(`/api/v1/artifacts/${sessionId}`);
+        const token = localStorage.getItem('access_token');
+        const resp = await fetch(`/api/v1/artifacts/${sessionId}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const data = await resp.json();
         if (!cancelled) setArtifacts(data.artifacts || []);
@@ -128,7 +132,7 @@ export default function ArtifactViewer({ sessionId }) {
       }
     })();
     return () => { cancelled = true; };
-  }, [sessionId]);
+  }, [sessionId, reloadKey]);
 
   return (
     <div
@@ -144,7 +148,7 @@ export default function ArtifactViewer({ sessionId }) {
           📦 Agent Artifacts
         </div>
         <button
-          onClick={() => { window.location.reload(); }}
+          onClick={() => setReloadKey(k => k + 1)}
           style={{
             background: 'none', border: '1px solid var(--border)',
             borderRadius: 'var(--r-sm)', padding: '3px 8px',

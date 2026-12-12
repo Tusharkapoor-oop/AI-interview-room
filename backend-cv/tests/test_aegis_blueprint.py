@@ -1,10 +1,11 @@
 import math
-from agents.gaze_agent import GazeAgentEvaluator, GazeFixationPoint, AnswerEvent
+
 from agents.baseline_agent import BaselineAgentEvaluator
-from agents.kinematic_agent import KinematicAgentEvaluator, SkeletalFrame, Keypoint3D
-from agents.liveness_agent import LivenessAgentEvaluator
 from agents.deepfake_agent import DeepfakeAgentEvaluator
-from agents.fusion_agent import FusionAgentEvaluator, BehavioralChannelScores
+from agents.fusion_agent import BehavioralChannelScores, FusionAgentEvaluator
+from agents.gaze_agent import AnswerEvent, GazeAgentEvaluator, GazeFixationPoint
+from agents.kinematic_agent import Keypoint3D, KinematicAgentEvaluator, SkeletalFrame
+from agents.liveness_agent import LivenessAgentEvaluator
 
 
 def test_gaze_whitespace_fixation_clustering():
@@ -244,11 +245,11 @@ def test_deepfake_cast_lip_sync():
 def test_deepfake_gend_integration():
     evaluator = DeepfakeAgentEvaluator(gend_auroc_threshold=0.75)
 
-    res_authentic = evaluator.evaluate_gend_deepfake(gend_score=0.92)
+    res_authentic = evaluator.evaluate_gend_deepfake(gend_score=0.31)
     assert not res_authentic["deepfake_flagged"]
     assert res_authentic["model"] == "GenD_CLIP_L_14"
 
-    res_fake = evaluator.evaluate_gend_deepfake(gend_score=0.31)
+    res_fake = evaluator.evaluate_gend_deepfake(gend_score=0.92)
     assert res_fake["deepfake_flagged"]
 
     res_embedding = evaluator.evaluate_gend_deepfake(clip_embedding=[0.1] * 768)
@@ -350,12 +351,12 @@ def test_fusion_viproctor_stub():
 
 
 def test_ks_test_consolidated():
-    from agents.ks_test import kolmogorov_smirnov_2samp, evaluate_baseline_divergence
+    from agents.ks_test import evaluate_baseline_divergence, kolmogorov_smirnov_2samp
 
-    d, p = kolmogorov_smirnov_2samp([1, 2, 3], [1, 2, 3])
+    d, _p = kolmogorov_smirnov_2samp([1, 2, 3], [1, 2, 3])
     assert d < 0.3
 
-    d2, p2 = kolmogorov_smirnov_2samp([1, 2, 3], [100, 200, 300])
+    d2, _p2 = kolmogorov_smirnov_2samp([1, 2, 3], [100, 200, 300])
     assert d2 > 0.5
 
     result = evaluate_baseline_divergence([1, 2, 3], [100, 200, 300], threshold=0.3)

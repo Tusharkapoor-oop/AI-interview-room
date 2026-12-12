@@ -15,8 +15,7 @@ Paper 3 §"Multi-Modal Fraud Detection":
 """
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Optional, Tuple
+from datetime import UTC, datetime
 
 log = logging.getLogger("aegis.audio_agent")
 
@@ -37,7 +36,7 @@ class AudioEvent:
     confidence:   float = 0.8
     audio_feature: dict = field(default_factory=dict)
     fraud_signal: bool = False
-    timestamp:    str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    timestamp:    str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
 
 class AudioAgent:
@@ -51,21 +50,21 @@ class AudioAgent:
       Paper §6   Advanced          → multi-speaker detection, formant analysis
     """
 
-    def __init__(self, session_id: str, enrolled_voiceprint: Optional[dict] = None):
+    def __init__(self, session_id: str, enrolled_voiceprint: dict | None = None):
         self.session_id = session_id
         self.enrolled   = enrolled_voiceprint  # baseline from enrollment
 
         # State tracking
         self._speech_segments: list[dict] = []
-        self._silence_start: Optional[float] = None
+        self._silence_start: float | None = None
         self._coaching_gaps: list[float] = []
-        self._coaching_gaps_timed: list[Tuple[float, float]] = []
+        self._coaching_gaps_timed: list[tuple[float, float]] = []
         self._events_emitted: list[AudioEvent] = []
         self._speaker_count_history: list[int] = []
 
         log.info("[AudioAgent] Initialized for session %s", session_id)
 
-    def process_segment(self, audio_features: dict) -> Optional[AudioEvent]:
+    def process_segment(self, audio_features: dict) -> AudioEvent | None:
         """
         Process one audio segment (typically 1-2 second window).
 
@@ -79,7 +78,7 @@ class AudioAgent:
           - formant_regularity: float     # 0=natural, 1=synthetic
           - segment_start_ts: float       # unix timestamp
         """
-        ts = audio_features.get("segment_start_ts", datetime.now(timezone.utc).timestamp())
+        ts = audio_features.get("segment_start_ts", datetime.now(UTC).timestamp())
         speaking = audio_features.get("speaking", False)
         energy   = audio_features.get("energy", 0.0)
 
@@ -226,7 +225,7 @@ class AudioAgent:
             return best
         return None
 
-    def _best_event(self, events: list) -> Optional[AudioEvent]:
+    def _best_event(self, events: list) -> AudioEvent | None:
         if not events:
             return None
         order = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1}

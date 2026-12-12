@@ -11,27 +11,28 @@ Tests:
   6. Five-Channel Behavioral Fusion Engine (Enforcing ZERO-COMPROMISE-3 N>=3 rule)
 """
 
-import sys
 import os
+import sys
 import unittest
+
 import numpy as np
 
 # Ensure backend-cv is in sys.path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from agents.gaze_benchmark import EmpiricalGazeBenchmark
 from agents.forensic_engine import (
+    ForensicObservation,
+    KinematicGazeLivenessEngine,
     KSTestBaselineEngine,
     WhitespaceFixationDetector,
-    KinematicGazeLivenessEngine,
-    ForensicObservation
 )
 from agents.fusion_engine import (
-    KinematicGestureEngine,
+    ChannelPacket,
     FiveChannelFusionEngine,
     KinematicFrame,
-    ChannelPacket
+    KinematicGestureEngine,
 )
+from agents.gaze_benchmark import EmpiricalGazeBenchmark
 
 
 class TestAEGISv4Engine(unittest.TestCase):
@@ -47,7 +48,7 @@ class TestAEGISv4Engine(unittest.TestCase):
         # Verify specific metrics cited
         ctrl_res = results["Controlled Studio (500 lux)"]
         self.assertEqual(len(ctrl_res), 2)
-        ctrl_a = [r for r in ctrl_res if "Approach_A" in r.engine_name][0]
+        ctrl_a = next(r for r in ctrl_res if "Approach_A" in r.engine_name)
         self.assertGreater(ctrl_a.accuracy_2deg_pct, 50.0)
         self.assertLess(ctrl_a.false_positive_rate_pct, 15.0)
 

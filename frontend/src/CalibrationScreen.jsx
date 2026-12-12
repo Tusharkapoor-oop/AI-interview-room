@@ -7,6 +7,7 @@ import { Canvas, useFrame } from '@react-three/fiber';
 import { useSpring, a } from '@react-spring/three';
 import { useAegisStore, getGlobalCameraStream } from './useAegisStore';
 import { useSpeakerVerification } from './useSpeakerVerification';
+import { getWebSocketProtocols } from './useWebSocket';
 
 const CALIBRATION_DURATION = 90000; // 90s for KS-test gaze baseline per AEGIS §5.6
 const CALIBRATION_SKIP_ENABLED = true;
@@ -51,6 +52,7 @@ export default function CalibrationScreen() {
   const [startTime] = useState(() => Date.now());
   const videoRef   = useRef(null);
   const wsRef      = useRef(null);
+  const completionTimerRef = useRef(null);
   const [progress, setProgress] = useState(0);
   const [remaining, setRemaining] = useState(CALIBRATION_DURATION / 1000);
   const [stage, setStage]       = useState('waiting'); // waiting | running | done | voice_enroll | complete
@@ -59,16 +61,34 @@ export default function CalibrationScreen() {
   // Voice enrollment (Paper §Speaker Verification)
   const { startEnrollment, enrollmentState, enrollProgress, isEnrolled } = useSpeakerVerification(true);
 
-  // CV WebSocket for KS-test baseline data streaming during calibration
+  // CV WebSocket for KS-test baseline data streaming during calibration.
+  // Frames are actually captured and sent while calibration runs, so the
+  // backend KS baseline is fitted on real gaze data (not just a marker).
   useEffect(() => {
     if (stage !== 'running') return;
     const WS_BASE = import.meta.env.VITE_WS_URL || `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`;
-    const ws = new WebSocket(`${WS_BASE}/ws/cv`);
+    const protocols = getWebSocketProtocols(localStorage.getItem('access_token'));
+    const ws = protocols.length > 0
+      ? new WebSocket(`${WS_BASE}/ws/cv`, protocols)
+      : new WebSocket(`${WS_BASE}/ws/cv`);
     wsRef.current = ws;
     ws.onopen = () => showToast('Baseline telemetry stream established.', 'success');
     ws.onerror = () => showToast('Calibration stream error.', 'error');
-    return () => { ws.close(); wsRef.current = null; };
-  }, [stage]);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 640; canvas.height = 480;
+    const frameTimer = setInterval(() => {
+      if (!videoRef.current || ws.readyState !== WebSocket.OPEN) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(videoRef.current, 0, 0, 640, 480);
+      ws.send(JSON.stringify({
+        type: 'frame',
+        data: canvas.toDataURL('image/jpeg', 0.80),
+      }));
+    }, 200);
+    return () => { clearInterval(frameTimer); ws.close(); wsRef.current = null; };
+  }, [showToast, stage]);
 
   // Send calibration marker once baseline is complete
   useEffect(() => {
@@ -90,7 +110,7 @@ export default function CalibrationScreen() {
     return () => {
       mountGuard = false;
     };
-  }, []);
+  }, [showToast]);
 
   useEffect(() => {
     if (stage !== 'running') return;
@@ -103,24 +123,31 @@ export default function CalibrationScreen() {
       setRemaining(Math.ceil((CALIBRATION_DURATION - elapsed) / 1000));
       setCalibrationProgress(pct);
 
-      // Staggered lock-ins (KS baseline at 90%)
-      if (pct > 25 && !locks.gaze)       setLocks(l => ({ ...l, gaze: true }));
-      if (pct > 50 && !locks.lux)        setLocks(l => ({ ...l, lux: true }));
-      if (pct > 75 && !locks.mesh)       setLocks(l => ({ ...l, mesh: true }));
-      if (pct >= 90 && !locks.ks_baseline) setLocks(l => ({ ...l, ks_baseline: true }));
-      if (pct >= 100 && !locks.tone)      setLocks(l => ({ ...l, tone: true }));
+      // Staggered lock-ins (KS baseline at 90%).
+      setLocks(current => {
+        let next = current;
+        if (pct > 25 && !current.gaze) next = { ...next, gaze: true };
+        if (pct > 50 && !current.lux) next = { ...next, lux: true };
+        if (pct > 75 && !current.mesh) next = { ...next, mesh: true };
+        if (pct >= 90 && !current.ks_baseline) next = { ...next, ks_baseline: true };
+        if (pct >= 100 && !current.tone) next = { ...next, tone: true };
+        return next;
+      });
 
       if (elapsed >= CALIBRATION_DURATION) {
         clearInterval(interval);
-        setTimeout(() => {
+        completionTimerRef.current = setTimeout(() => {
           setStage('done');
           setCalibrationDone(true);
         }, 600); // Wait for final lock animation
       }
     }, 50);
 
-    return () => clearInterval(interval);
-  }, [stage, locks]);
+    return () => {
+      clearInterval(interval);
+      clearTimeout(completionTimerRef.current);
+    };
+  }, [setCalibrationDone, setCalibrationProgress, stage]);
 
   // When calibration finishes, move to voice enrollment step
   useEffect(() => {

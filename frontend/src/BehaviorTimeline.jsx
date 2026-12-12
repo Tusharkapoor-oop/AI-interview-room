@@ -68,19 +68,19 @@ export default function BehaviorTimeline({ compact = false }) {
   const [selected, setSelected] = useState(null);
   const [filterType, setFilterType] = useState('ALL');
 
-  const [sessionStart] = useState(() => {
-    if (riskEvents.length === 0) return Date.now();
-    const firstTs = riskEvents[0]?.ts;
-    if (!firstTs) return Date.now();
-    return new Date(firstTs).getTime();
-  });
-
+  // Store risk events carry `sessionSec` (store session clock, seconds) and a
+  // locale time string `ts`. The old code did `new Date(localeTimeString)` —
+  // unparseable in most browsers — producing NaN relTimes and a broken track.
+  // Position everything by `sessionSec` instead, with a monotonic fallback.
   const enriched = useMemo(() => {
-    return riskEvents.map(ev => ({
-      ...ev,
-      relTime: ev.ts ? (new Date(ev.ts).getTime() - sessionStart) / 1000 : 0,
-    })).sort((a, b) => a.relTime - b.relTime);
-  }, [riskEvents, sessionStart]);
+    let lastSec = 0;
+    return [...riskEvents]
+      .map(ev => {
+        if (Number.isFinite(ev.sessionSec)) lastSec = Math.max(lastSec, ev.sessionSec);
+        return { ...ev, relTime: Number.isFinite(ev.sessionSec) ? ev.sessionSec : lastSec };
+      })
+      .sort((a, b) => a.relTime - b.relTime);
+  }, [riskEvents]);
 
   const totalDuration = Math.max(sessionSeconds, enriched.length > 0 ? enriched[enriched.length-1]?.relTime + 30 : 60);
 
@@ -241,7 +241,7 @@ export default function BehaviorTimeline({ compact = false }) {
           </div>
           <div style={{ fontSize: '0.78rem', color: 'var(--text-2)', lineHeight: 1.6 }}>{selected.desc}</div>
           <div style={{ fontSize: '0.62rem', color: 'var(--text-3)', marginTop: 6 }}>
-            @ {selected.relTime?.toFixed(1)}s into session · {selected.ts}
+            @ {selected.relTime?.toFixed(1)}s into session{selected.ts ? ` · ${selected.ts}` : ''}
           </div>
         </div>
       )}

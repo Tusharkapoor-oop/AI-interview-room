@@ -12,9 +12,8 @@ Generates a recruiter-facing PDF with:
 Uses ReportLab (pure Python, no LaTeX dependency).
 """
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from io import BytesIO
-from typing import Dict, List, Optional
 
 log = logging.getLogger(__name__)
 
@@ -51,7 +50,7 @@ def _render_header(canvas, width: int, height: int, title: str, subtitle: str):
     canvas.drawString(20 * mm, height - 48, subtitle)
     canvas.setFont("Helvetica", 7)
     canvas.setFillColorRGB(0.6, 0.6, 0.6)
-    canvas.drawString(20 * mm, height - 60, f"Generated: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}")
+    canvas.drawString(20 * mm, height - 60, f"Generated: {datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')}")
 
     canvas.setFillColorRGB(0.4, 0.4, 0.4)
     canvas.setFont("Helvetica", 6)
@@ -85,19 +84,19 @@ def generate_integrity_report(
     session_id: str,
     integrity_score: float,
     status: str,
-    events: List[Dict],
-    channels: Dict[str, float],
-    hitl_decisions: List[Dict],
+    events: list[dict],
+    channels: dict[str, float],
+    hitl_decisions: list[dict],
     duration_minutes: int,
-) -> Optional[bytes]:
+) -> bytes | None:
     """
     Generate a PDF integrity report as bytes.
     Returns None if reportlab is not installed.
     """
     try:
-        from reportlab.pdfgen import canvas as pdfcanvas
         from reportlab.lib.pagesizes import A4
         from reportlab.lib.units import mm
+        from reportlab.pdfgen import canvas as pdfcanvas
     except ImportError:
         log.warning("reportlab not installed — skipping PDF generation")
         return None

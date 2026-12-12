@@ -5,7 +5,6 @@ Adaptive frame skipping to achieve target 10 FPS processing.
 Serves as throttle between raw camera feed and CV inference pipeline.
 """
 import time
-from typing import Optional
 
 
 class FrameSkipper:
@@ -30,7 +29,7 @@ class FrameSkipper:
         self._target_interval = 1.0 / target_fps
         self._window_size = window_size
         self._processing_times: list[float] = []
-        self._last_process_time: Optional[float] = None
+        self._last_process_time: float | None = None
         self._frames_seen = 0
         self._frames_processed = 0
 
@@ -53,7 +52,7 @@ class FrameSkipper:
 
         return False
 
-    def record_processed(self, duration_s: Optional[float] = None):
+    def record_processed(self, duration_s: float | None = None):
         """Record a frame processing duration for adaptive adjustment."""
         if duration_s is not None:
             self._processing_times.append(duration_s)

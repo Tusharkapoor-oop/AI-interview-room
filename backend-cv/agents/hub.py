@@ -22,33 +22,32 @@ import json
 import logging
 import random
 import re
+import time as _time
 from collections import deque
 from dataclasses import asdict
-from datetime import datetime, timezone
-from typing import Optional
-import time as _time
+from datetime import UTC, datetime
 
+from .audio_agent import AudioAgent
+from .baseline_agent import BaselineAgentEvaluator
 from .bias_agent import BiasAuditAgent
 from .circuit_breaker import AgentCircuitBreaker
-from .utils import compute_integrity_score
 from .code_review_agent import CodeReviewAgent
-from .cv_agent import CVAgent, RiskEvent
-from .memory_agent import MemoryAgent
-from .audio_agent import AudioAgent
-from .fraud_agent import FraudAgent
 from .continuous_verifier import ContinuousVerifier
+from .cv_agent import CVAgent, RiskEvent
+from .deepfake_agent import DeepfakeAgentEvaluator
+from .emotion_agent import EmotionSecurityClassifier
+from .fraud_agent import FraudAgent
+from .fusion import FusionEngine
+from .gaze_agent import GazeAgentEvaluator
+from .gend_service import GenDService
+from .kinematic_agent import KinematicAgentEvaluator
+from .memory_agent import MemoryAgent
 from .security_engine import (
     GestureRecognitionEngine,
     HybridGazeTracker,
     LivenessVerifier,
 )
-from .deepfake_agent import DeepfakeAgentEvaluator
-from .kinematic_agent import KinematicAgentEvaluator
-from .baseline_agent import BaselineAgentEvaluator
-from .gend_service import GenDService
-from .emotion_agent import EmotionSecurityClassifier
-from .gaze_agent import GazeAgentEvaluator
-from .fusion import FusionEngine
+from .utils import compute_integrity_score
 
 log = logging.getLogger("aegis.hub")
 
@@ -104,7 +103,7 @@ class AegisHub:
     def __init__(
         self,
         session_id: str,
-        candidate_id: str = None,
+        candidate_id: str | None = None,
         language: str = "en",
         job_role: str = "software_engineer",
         ai_client=None,
@@ -112,6 +111,7 @@ class AegisHub:
         recruiter_broadcast=None,    # async callable → sends HITL events to recruiter WS
         candidate_broadcast=None,    # async callable → sends events to candidate WS (P1-9)
         event_batcher=None,          # EventBatcher for batch DB writes (P1-7)
+        vector_store=None,           # Shared Tier-3 store (process singleton)
     ):
         self.session_id       = session_id
         self.candidate_id     = candidate_id
@@ -147,6 +147,7 @@ class AegisHub:
             candidate_id = candidate_id,
             db_session   = db_session,
             ai_client    = ai_client,
+            vector_store = vector_store,
         )
         self.audio_agent       = AudioAgent(session_id=session_id)
         self.fraud_agent       = FraudAgent(session_id=session_id)
@@ -218,7 +219,7 @@ class AegisHub:
                 })
             log.warning("[Hub] HITL escalation sent — score=%d", score)
 
-    async def ingest_cv(self, inference: dict) -> Optional[RiskEvent]:
+    async def ingest_cv(self, inference: dict) -> RiskEvent | None:
         """
         Hub → CVAgent: process one frame's inference.
         Returns a RiskEvent if anomaly crossed the grace threshold.
@@ -252,7 +253,7 @@ class AegisHub:
             "fraud_signal": risk_event.fraud_signal,
         })
 
-    async def ingest_security_features(self, inference: dict) -> Optional[dict]:
+    async def ingest_security_features(self, inference: dict) -> dict | None:
         """Run the new security engine over the frame-level telemetry.
         When accommodation mode is active, gaze/micro-expression tracking is bypassed."""
         try:
@@ -294,13 +295,19 @@ class AegisHub:
             pupil_latency = inference.get("pupil_response_latency_ms")
             bpm_val = inference.get("bpm")
             signal_q = inference.get("signal_quality")
-            if pupil_latency is None or bpm_val is None or signal_q is None:
-                log.warning("[Hub] LivenessVerifier using stub defaults — no real PLR/rPPG data in inference dict")
-            liveness = self.liveness_verifier.evaluate(
-                pupil_response_latency_ms=float(pupil_latency) if pupil_latency is not None else float(inference.get("pupil_diameter_mm", 180.0) or 180.0),
-                bpm=float(bpm_val) if bpm_val is not None else 78.0,
-                signal_quality=float(signal_q) if signal_q is not None else 0.9,
-            )
+            # Absent PLR/rPPG signals are "unknown", never fabricated defaults:
+            # passing pupil *diameter* (≈3.5mm) as *latency* (ms) plus stub
+            # bpm=78/signal=0.9 made the liveness verifier always pass.
+            # When any signal is absent, neutralize the channel instead.
+            has_liveness_signals = pupil_latency is not None and bpm_val is not None and signal_q is not None
+            if has_liveness_signals:
+                liveness = self.liveness_verifier.evaluate(
+                    pupil_response_latency_ms=float(pupil_latency),
+                    bpm=float(bpm_val),
+                    signal_quality=float(signal_q),
+                )
+            else:
+                liveness = {"is_live": True, "score": 0.5, "verdict": "unknown", "explanation": "No PLR/rPPG signals in inference — liveness not scored."}
 
             if not self._baseline_fitted:
                 self._gaze_baseline_buffer_x.append(gaze_estimate["screen_x"])
@@ -321,24 +328,45 @@ class AegisHub:
                 )
 
             # P1-12 & R-11: Wire deepfake + kinematic evaluators with temporal alignment
-            curr_mouth_open = float(inference.get("mouth_open", 0.0) or 0.0)
-            mouth_vel = abs(curr_mouth_open - self._last_mouth_open) * 30.0
-            self._last_mouth_open = curr_mouth_open
-            self._mouth_velocity_buffer.append(mouth_vel)
-            audio_e = float(inference.get("audio_energy", inference.get("audio_rms", 0.0)) or 0.0)
-            self._audio_energy_buffer.append(audio_e)
+            # Only feed the lip-sync evaluator when the producer actually emits
+            # numeric mouth/audio signal. main.py CV frames carry mouth_open_dist
+            # but no mic audio energy, so zero-filling audio and scoring it as a
+            # sync failure pinned the deepfake channel at +0.4 for every honest
+            # session. Absent data ⇒ neutral (risk 0.0), never a false positive.
+            has_mouth = "mouth_open_dist" in inference or "mouth_open" in inference
+            has_audio = "audio_energy" in inference or "audio_rms" in inference
+            if has_mouth:
+                curr_mouth_open = float(inference.get("mouth_open_dist", inference.get("mouth_open", 0.0)) or 0.0)
+                mouth_vel = abs(curr_mouth_open - self._last_mouth_open) * 30.0
+                self._last_mouth_open = curr_mouth_open
+                self._mouth_velocity_buffer.append(mouth_vel)
+            else:
+                curr_mouth_open = self._last_mouth_open
+            if has_audio:
+                audio_e = float(inference.get("audio_energy", inference.get("audio_rms", 0.0)) or 0.0)
+                self._audio_energy_buffer.append(audio_e)
             if len(self._mouth_velocity_buffer) > 60:
                 self._mouth_velocity_buffer.pop(0)
+            if len(self._audio_energy_buffer) > 60 and self._audio_energy_buffer:
                 self._audio_energy_buffer.pop(0)
 
             mouth_vels = inference.get("mouth_velocities") or self._mouth_velocity_buffer
             audio_ens = inference.get("audio_energies") or self._audio_energy_buffer
+            has_lip_data = has_mouth and has_audio and len(mouth_vels) >= 10 and len(audio_ens) >= 10
 
-            deepfake_risk = self.deepfake_evaluator.evaluate_stream(
-                mouth_velocities=mouth_vels,
-                audio_energies=audio_ens,
-                spectral_artifact_scores=inference.get("spectral_artifact_scores") or [],
-            )
+            if has_lip_data:
+                deepfake_risk = self.deepfake_evaluator.evaluate_stream(
+                    mouth_velocities=mouth_vels,
+                    audio_energies=audio_ens,
+                    spectral_artifact_scores=inference.get("spectral_artifact_scores") or [],
+                )
+            else:
+                deepfake_risk = {
+                    "risk_score": 0.0,
+                    "deepfake_detected": False,
+                    "lip_sync_evaluation": {"lip_sync_valid": True, "explanation": "Insufficient lip-sync data — not scored."},
+                    "explanation": "Insufficient mouth/audio data for lip-sync evaluation — neutral.",
+                }
             if inference.get("skeletons") is None:
                 log.warning("[Hub] KinematicEvaluator using empty skeletons — no skeleton data in inference dict")
             kinematic_result = self.kinematic_evaluator.evaluate_frame(
@@ -375,7 +403,7 @@ class AegisHub:
             # Gaze Fixation & Whitespace check (6th channel per AEGIS §11.1)
             in_active_ui = self.gaze_evaluator.is_in_active_region(gaze_estimate["screen_x"], gaze_estimate["screen_y"])
             whitespace_penalty = 0.8 if not in_active_ui else 0.1
-            ks_violated = bool(baseline_div and (baseline_div.get("overall_violation") or baseline_div.get("divergence_detected")))
+            ks_violated = bool(baseline_div and baseline_div.get("violation_flagged"))
             ks_penalty = 0.7 if ks_violated else 0.1
 
             channel_risks = {
@@ -383,7 +411,9 @@ class AegisHub:
                 "whitespace": whitespace_penalty,
                 "baseline": 0.8 if ks_violated else 0.1,
                 "kinematic": kinematic_result.get("risk_score", 0.0),
-                "liveness": 0.8 if not liveness.get("is_live", True) else 0.1,
+                # Unknown liveness (no PLR/rPPG signals) is neutral (0.1 floor
+                # shared with "verified live"), never a fabricated pass/fail.
+                "liveness": 0.1 if liveness.get("verdict") == "unknown" else (0.8 if not liveness.get("is_live", True) else 0.1),
                 "deepfake": deepfake_risk.get("risk_score", 0.0),
             }
             fusion = self.fusion_engine.evaluate(channel_risks)
@@ -477,10 +507,10 @@ class AegisHub:
                 },
             }
         except Exception as exc:
-            log.error("[Hub] security engine failed: %s", exc, exc_info=True)
+            log.exception("[Hub] security engine failed")
             return {"error": str(exc)}
 
-    async def ingest_digital_event(self, event_data: dict) -> Optional[RiskEvent]:
+    async def ingest_digital_event(self, event_data: dict) -> RiskEvent | None:
         """Ingest a digital security event from the frontend."""
         self._update_status("fraud_agent", "processing")
 
@@ -541,7 +571,7 @@ class AegisHub:
         self._update_status("fraud_agent", "monitoring")
         return event
 
-    async def ingest_audio_features(self, features: dict) -> Optional[RiskEvent]:
+    async def ingest_audio_features(self, features: dict) -> RiskEvent | None:
         """Ingest real-time audio features and process via AudioAgent spoke."""
         self._update_status("audio_agent", "processing")
         audio_event = self.audio_agent.process_segment(features)
@@ -622,11 +652,11 @@ class AegisHub:
         system_prompt = ARIA_SYSTEM.format(memory_block=memory_block, language=self.language)
         messages = [{"role": "system", "content": system_prompt}] + list(self._history)
 
-        current_score = self.integrity_score()
+        current_score = self.integrity_score
         if current_score < 70:
             critical_events = [e for e in self._risk_events if e.severity in ("HIGH", "CRITICAL")]
             if critical_events:
-                reasons = ", ".join(list(set(e.event_type for e in critical_events))[:3])
+                reasons = ", ".join(list({e.event_type for e in critical_events})[:3])
                 messages.append({
                     "role": "system",
                     "content": f"[BIOMETRIC RISK ESCALATION] The candidate's integrity score has dropped to {current_score}/100 due to: {reasons}. Do NOT ignore this! Ask a probing, direct question to verify if they are looking away, reading from notes, or receiving external assistance. Maintain professional composure while strictly verifying their authenticity."
@@ -653,7 +683,7 @@ class AegisHub:
                     resp = await self.ai_client.chat.completions.create(
                         model="gpt-4o", messages=messages, max_tokens=220, temperature=0.72,
                     )
-                    return resp.choices[0].message.content
+                    return (resp.choices[0].message.content or "")
                 except Exception as e:
                     log.warning("[Hub] Aria AI call failed: %s", e)
                     return "That's a thoughtful response! Can you walk me through the specific trade-offs you weighed?"
@@ -687,7 +717,7 @@ class AegisHub:
 
         self._update_status("aria", "idle")
         self._update_status("bias_agent", "ready")
-        self._history.append({"role": "assistant", "content": reply_text})
+        self._history.append({"role": "assistant", "content": reply_text or ""})
 
         # ── Post-dispatch: bias correction ─────────────────────────────────
         if audit and not audit.safe:
@@ -726,7 +756,7 @@ class AegisHub:
             "agent_statuses":  dict(self._agent_statuses),
             "integrity_score": compute_integrity_score(self._risk_events),
             "code_review":     code_review.to_dict() if code_review else None,
-            "timestamp":       datetime.now(timezone.utc).isoformat(),
+            "timestamp":       datetime.now(UTC).isoformat(),
         }
 
     def set_accommodation_mode(self, enabled: bool):
@@ -743,9 +773,12 @@ class AegisHub:
         if self.db_session:
             from database import InterviewSession
             db_sess = self.db_session.query(InterviewSession).filter_by(id=self.session_id).first()
-            if db_sess and db_sess.created_at:
-                delta = datetime.now(timezone.utc) - db_sess.created_at.replace(tzinfo=timezone.utc)
-                session_duration = int(delta.total_seconds())
+            started_at = getattr(db_sess, "start_time", None) if db_sess else None
+            if started_at is not None:
+                if started_at.tzinfo is None:
+                    started_at = started_at.replace(tzinfo=UTC)
+                delta = datetime.now(UTC) - started_at
+                session_duration = max(int(delta.total_seconds()), 0)
         fraud_assessment = self.fraud_agent.compute_assessment(session_duration_seconds=max(session_duration, 1))
 
         avg_latency = 0.0

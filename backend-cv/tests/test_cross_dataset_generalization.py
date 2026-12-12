@@ -25,12 +25,10 @@ import math
 import os
 import random
 from pathlib import Path
-from typing import Dict, List, Tuple
 
 import pytest
 
 from agents.deepfake_agent import DeepfakeAgentEvaluator
-
 
 DATASETS = [
     ("FF++", "ffpp"),
@@ -43,7 +41,7 @@ REAL_THRESHOLD = 0.55
 FAKE_THRESHOLD = 0.45
 
 
-def _generate_synthetic_video(length: int, is_real: bool, noise_level: float = 0.1) -> Tuple[List[float], List[float], List[float]]:
+def _generate_synthetic_video(length: int, is_real: bool, noise_level: float = 0.1) -> tuple[list[float], list[float], list[float]]:
     """
     Generate synthetic mouth/audio/spectral data that simulates
     real or deepfake video characteristics for testing.
@@ -51,8 +49,8 @@ def _generate_synthetic_video(length: int, is_real: bool, noise_level: float = 0
     Real: correlated mouth+audio, low spectral artifacts
     Fake: uncorrelated mouth+audio, high spectral artifacts
     """
-    import random
     import math as _math
+    import random
 
     phase = random.random() * 2.0 * _math.pi
     base_audio = [0.5 + 0.5 * _math.sin(2.0 * _math.pi * 2.0 * t / length + phase) for t in range(length)]
@@ -71,8 +69,8 @@ def _generate_synthetic_video(length: int, is_real: bool, noise_level: float = 0
     return mouth, audio, artifacts
 
 
-def _compute_gen_scores(mouth_seq: List[float], audio_seq: List[float],
-                        artifact_seq: List[float]) -> Dict:
+def _compute_gen_scores(mouth_seq: list[float], audio_seq: list[float],
+                        artifact_seq: list[float]) -> dict:
     """Run the full deepfake evaluation pipeline for a video sequence."""
     from agents.gend_service import GenDService
 
@@ -94,9 +92,9 @@ def _compute_gen_scores(mouth_seq: List[float], audio_seq: List[float],
     return result
 
 
-def _load_dataset_videos(dataset_path: Path) -> Dict[str, List]:
+def _load_dataset_videos(dataset_path: Path) -> dict[str, list]:
     """Load video file paths from dataset directory organized as real/fake."""
-    result: Dict[str, list] = {"real": [], "fake": []}
+    result: dict[str, list] = {"real": [], "fake": []}
     for label in ("real", "fake"):
         label_dir = dataset_path / label
         if label_dir.exists():
@@ -105,7 +103,7 @@ def _load_dataset_videos(dataset_path: Path) -> Dict[str, List]:
     return result
 
 
-def _score_real_fake_separation(evaluations: Dict[str, List[Dict]]) -> Dict:
+def _score_real_fake_separation(evaluations: dict[str, list[dict]]) -> dict:
     """Compute separation metrics between real and fake score distributions."""
     real_risks = [r["risk_score"] for r in evaluations.get("real", [])]
     fake_risks = [r["risk_score"] for r in evaluations.get("fake", [])]

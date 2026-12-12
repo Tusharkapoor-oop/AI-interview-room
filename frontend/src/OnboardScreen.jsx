@@ -8,6 +8,7 @@
  */
 import React, { useEffect, useState, useRef } from 'react';
 import { useAegisStore, getGlobalCameraStream } from './useAegisStore';
+import { getCheckDetail } from './diagnosticDetails';
 
 const ROLES = [
   { id: 'software_engineer', label: 'Software Engineer', icon: '⚙', color: 'var(--aegis-cyan)' },
@@ -77,6 +78,7 @@ export default function OnboardScreen() {
   const {
     setPhase, setSessionConfig, setCandidateName,
     accommodationRequested, setAccommodationRequested,
+    _setScreenStream,
   } = useAegisStore();
 
   const [step, setStep] = useState(0);
@@ -125,8 +127,8 @@ export default function OnboardScreen() {
     raf = requestAnimationFrame(tick);
     return () => {
       cancelAnimationFrame(raf);
-      screenStreamRef.current?.getTracks().forEach(t => t.stop());
-      screenStreamRef.current = null;
+      // Do NOT stop the display stream here — it's shared with the store
+      // for CommandCenter. Stopping is owned by whoever clears it.
     };
   }, []);
 
@@ -134,18 +136,32 @@ export default function OnboardScreen() {
     setChecking(true);
     setStep(1);
     const results = {};
+    // A media prompt can hang forever (user ignores the picker, or the
+    // browser never settles). Never let diagnostics deadlock: bound every
+    // acquisition, and treat a timeout as a normal failure so the
+    // "Override & Proceed" recovery path is always reachable.
+    const withTimeout = (p, ms) => Promise.race([
+      p,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), ms)),
+    ]);
     for (const check of CHECKS) {
       setStatuses(prev => ({ ...prev, [check.id]: 'check' }));
       await new Promise(r => setTimeout(r, 800));
       let pass = true;
       if (check.id === 'camera' || check.id === 'mic') {
         try {
-          await getGlobalCameraStream();
+          await withTimeout(getGlobalCameraStream(), 8000);
         } catch { pass = false; }
       } else if (check.id === 'screen') {
         try {
-          const s = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+          const s = await withTimeout(
+            navigator.mediaDevices.getDisplayMedia({ video: true, audio: false }),
+            12000,
+          );
           screenStreamRef.current = s;
+          // Share via store so CommandCenter can display it (previously a
+          // window global that was never set).
+          _setScreenStream(s);
         } catch { pass = false; }
       } else if (check.id === 'browser') {
         try {
@@ -187,7 +203,7 @@ export default function OnboardScreen() {
           <div className="ob5-shield" aria-hidden="true">⬡</div>
           <div>
             <div className="ob5-brand-name">AEGIS</div>
-            <div className="ob5-brand-sub">AI Interview Platform v5.0</div>
+            <div className="ob5-brand-sub">AI Interview Platform v6.0 GLOSSY</div>
           </div>
         </div>
 
@@ -374,7 +390,7 @@ export default function OnboardScreen() {
                     <span className="ob5-check-icon" aria-hidden="true">{check.icon}</span>
                     <div className="ob5-check-body">
                       <div className="ob5-check-label">{check.label}</div>
-                      <div className="ob5-check-detail">{check.detail}</div>
+                      <div className="ob5-check-detail">{getCheckDetail(check, status)}</div>
                     </div>
                     <div className={`ob5-check-badge ${status}`}>
                       {status === 'check' && <span className="ob5-spinner" aria-label="checking" />}
@@ -472,7 +488,7 @@ export default function OnboardScreen() {
       </div>
 
       <style>{`
-        /* ── OnboardScreen v5.0 Scoped Styles ── */
+        /* ── OnboardScreen v6.0 GLOSSY Scoped Styles ── */
         .ob5-root {
           position: relative;
           display: flex;
@@ -508,16 +524,15 @@ export default function OnboardScreen() {
           width: 600px;
           max-height: calc(100vh - 60px);
           overflow-y: auto;
-          background: rgba(9, 9, 18, 0.82);
+          background: linear-gradient(145deg, rgba(19, 30, 50, 0.94), rgba(9, 15, 27, 0.96));
           backdrop-filter: blur(48px) saturate(160%);
           -webkit-backdrop-filter: blur(48px) saturate(160%);
-          border: 1px solid rgba(99, 102, 241, 0.18);
-          border-radius: 24px;
+          border: 1px solid var(--glass-border);
+          border-radius: var(--r-xl);
           padding: 36px 40px 32px;
           box-shadow:
-            0 0 0 1px rgba(255,255,255,0.04) inset,
-            0 40px 100px rgba(0,0,0,0.8),
-            0 0 80px rgba(99,102,241,0.06);
+            var(--gloss-inner),
+            0 28px 90px rgba(0,0,0,0.48);
           animation: ob5-in 0.6s var(--ease-out);
         }
 
@@ -551,6 +566,7 @@ export default function OnboardScreen() {
           flex-shrink: 0;
           animation: shield-pulse 3s ease-in-out infinite;
           filter: drop-shadow(0 0 10px rgba(34,211,238,0.4));
+          box-shadow: inset 0 1px 0 rgba(255,255,255,0.35), 0 6px 20px rgba(63,186,209,0.30);
         }
 
         .ob5-brand-name {
@@ -558,7 +574,9 @@ export default function OnboardScreen() {
           font-weight: 800;
           letter-spacing: 4px;
           text-transform: uppercase;
-          background: linear-gradient(90deg, #fff, var(--aegis-cyan));
+          background: linear-gradient(100deg, #ffffff 8%, #a9d8ff 48%, #8ce8e7 78%);
+          background-size: 220% 100%;
+          animation: aegis-brand-sheen 7s ease-in-out infinite;
           -webkit-background-clip: text;
           -webkit-text-fill-color: transparent;
           background-clip: text;
@@ -580,6 +598,10 @@ export default function OnboardScreen() {
           align-items: center;
           margin-bottom: 28px;
           gap: 0;
+          padding: 12px 14px;
+          border: 1px solid var(--border);
+          border-radius: 16px;
+          background: rgba(255,255,255,0.025);
         }
 
         .ob5-step {
@@ -587,7 +609,10 @@ export default function OnboardScreen() {
           align-items: center;
           gap: 8px;
           flex: 1;
+          transition: transform 180ms ease, background 180ms ease, border-color 180ms ease;
         }
+
+        .ob5-step:hover { transform: translateY(-2px); }
 
         .ob5-step-circle {
           width: 28px;
@@ -611,10 +636,10 @@ export default function OnboardScreen() {
         }
 
         .ob5-step.active .ob5-step-circle {
-          background: linear-gradient(135deg, var(--aegis-cyan), var(--aegis-violet));
+          background: linear-gradient(135deg, #6479ef, #4c80d7 58%, #3b9eb3);
           border-color: transparent;
           color: #fff;
-          box-shadow: 0 0 16px rgba(34,211,238,0.4);
+          box-shadow: 0 6px 20px rgba(93,128,232,0.28), inset 0 1px 0 rgba(255,255,255,0.22);
         }
 
         .ob5-step-label {
@@ -679,13 +704,14 @@ export default function OnboardScreen() {
           font-size: 0.9rem;
           font-weight: 500;
           outline: none;
-          transition: all 0.3s var(--ease);
+          transition: border-color 220ms var(--gloss-ease), box-shadow 260ms var(--gloss-ease), transform 220ms var(--gloss-spring);
         }
 
         .ob5-input:focus {
           border-color: var(--aegis-cyan);
           background: rgba(34,211,238,0.04);
-          box-shadow: 0 0 0 3px rgba(34,211,238,0.1);
+          box-shadow: 0 0 0 4px rgba(98,216,239,0.12);
+          transform: translateY(-1px);
         }
 
         .ob5-input::placeholder { color: var(--text-4); }
@@ -754,7 +780,7 @@ export default function OnboardScreen() {
           border-radius: 12px;
           cursor: pointer;
           font-family: var(--font);
-          transition: all 0.3s var(--ease-out);
+          transition: transform 180ms ease, background 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
           overflow: hidden;
         }
 
@@ -762,6 +788,7 @@ export default function OnboardScreen() {
           border-color: var(--chip-col);
           background: rgba(255,255,255,0.06);
           transform: translateY(-2px);
+          box-shadow: 0 4px 12px rgba(0,0,0,0.2);
         }
 
         .ob5-role-chip.selected {
@@ -809,13 +836,14 @@ export default function OnboardScreen() {
           border-radius: 8px;
           cursor: pointer;
           font-family: var(--font);
-          transition: all 0.25s var(--ease);
+          transition: transform 180ms ease, background 180ms ease, border-color 180ms ease;
           text-align: center;
         }
 
         .ob5-sen-btn:hover {
           border-color: rgba(34,211,238,0.4);
           background: rgba(34,211,238,0.06);
+          transform: translateY(-2px);
         }
 
         .ob5-sen-btn.selected {
@@ -856,13 +884,13 @@ export default function OnboardScreen() {
           cursor: pointer;
           font-family: var(--font);
           text-align: left;
-          transition: all 0.3s var(--ease-out);
+          transition: transform 180ms ease, background 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
         }
 
         .ob5-type-card:hover {
           border-color: rgba(167,139,250,0.4);
           background: rgba(167,139,250,0.06);
-          transform: translateY(-1px);
+          transform: translateY(-2px);
         }
 
         .ob5-type-card.selected {
@@ -909,23 +937,27 @@ export default function OnboardScreen() {
         .ob5-btn-primary {
           width: 100%;
           padding: 15px;
-          border-radius: 12px;
-          background: linear-gradient(135deg, var(--aegis-cyan), var(--aegis-violet));
-          border: none;
+          border-radius: 14px;
+          background: linear-gradient(135deg, #5d6ef0 0%, #4c80d7 52%, #3b9eb3 100%);
+          border: 1px solid rgba(168,199,255,0.38);
           color: #fff;
           font-family: var(--font);
           font-size: 0.95rem;
           font-weight: 700;
           letter-spacing: 0.02em;
           cursor: pointer;
-          transition: all 0.3s var(--ease-out);
+          transition: transform 240ms var(--gloss-spring), box-shadow 280ms var(--gloss-ease), border-color 240ms var(--gloss-ease), filter 240ms var(--gloss-ease);
           display: flex;
           align-items: center;
           justify-content: center;
           gap: 8px;
-          box-shadow: 0 4px 24px rgba(34,211,238,0.25), 0 0 0 1px rgba(255,255,255,0.08) inset;
+          box-shadow:
+            inset 0 1px 0 rgba(255,255,255,0.10),
+            0 10px 28px rgba(76,128,215,0.30),
+            0 2px 8px rgba(0,0,0,0.28);
           position: relative;
           overflow: hidden;
+          isolation: isolate;
           margin-top: 4px;
         }
 
@@ -933,30 +965,52 @@ export default function OnboardScreen() {
           content: '';
           position: absolute;
           inset: 0;
-          background: linear-gradient(90deg, transparent, rgba(255,255,255,0.08), transparent);
-          transform: translateX(-100%);
-          transition: transform 0.6s;
+          z-index: 1;
+          background: linear-gradient(100deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.10) 42%, rgba(255,255,255,0.20) 50%, rgba(255,255,255,0.10) 58%, rgba(255,255,255,0) 100%);
+          background-size: 230% 100%;
+          background-position: 135% 0;
+          opacity: 0;
+          pointer-events: none;
+          transition: opacity 260ms var(--gloss-ease), background-position 800ms var(--gloss-ease);
         }
 
-        .ob5-btn-primary:hover:not(:disabled)::after { transform: translateX(100%); }
+        .ob5-btn-primary:hover:not(:disabled)::after { opacity: 1; background-position: -35% 0; }
 
         .ob5-btn-primary:hover:not(:disabled) {
           transform: translateY(-2px);
-          box-shadow: 0 8px 32px rgba(34,211,238,0.4), 0 0 0 1px rgba(255,255,255,0.12) inset;
+          filter: brightness(1.06);
+          border-color: rgba(196,222,255,0.55);
+          box-shadow:
+            inset 0 1px 0 rgba(255,255,255,0.10),
+            0 16px 40px rgba(76,128,215,0.38),
+            0 4px 14px rgba(0,0,0,0.30);
+        }
+
+        .ob5-btn-primary:active:not(:disabled) {
+          transform: translateY(0) scale(0.985);
+          transition-duration: 90ms;
         }
 
         .ob5-btn-primary.success {
           background: linear-gradient(135deg, var(--aegis-green), #22d3ee);
-          box-shadow: 0 4px 24px rgba(74,222,128,0.3);
+          box-shadow:
+            inset 0 1px 0 rgba(255,255,255,0.10),
+            0 10px 28px rgba(74,222,128,0.30),
+            0 2px 8px rgba(0,0,0,0.28);
         }
 
         .ob5-btn-primary.success:hover {
-          box-shadow: 0 8px 32px rgba(74,222,128,0.45);
+          box-shadow:
+            inset 0 1px 0 rgba(255,255,255,0.10),
+            0 16px 40px rgba(74,222,128,0.38);
         }
 
         .ob5-btn-primary:disabled {
-          opacity: 0.35;
+          opacity: 0.45;
+          filter: saturate(0.55);
           cursor: not-allowed;
+          transform: none;
+          box-shadow: 0 2px 8px rgba(0,0,0,0.24);
         }
 
         .ob5-btn-arrow {
@@ -1012,8 +1066,10 @@ export default function OnboardScreen() {
           position: relative;
           overflow: hidden;
           animation: ob5-in 0.35s var(--ease-out) both;
-          transition: border-color 0.3s, background 0.3s;
+          transition: border-color 240ms var(--gloss-ease), background 240ms var(--gloss-ease), transform 260ms var(--gloss-spring);
         }
+
+        .ob5-check-item:hover { transform: translateY(-1px); }
 
         .ob5-check-item.pass  { border-color: rgba(74,222,128,0.3); background: rgba(74,222,128,0.04); }
         .ob5-check-item.fail  { border-color: rgba(244,63,94,0.3);  background: rgba(244,63,94,0.04); }

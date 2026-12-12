@@ -18,8 +18,7 @@ Implements paper §3-§6 detection methods:
 """
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import UTC, datetime
 
 log = logging.getLogger("aegis.cv_agent")
 
@@ -35,7 +34,8 @@ class RiskEvent:
     hands_count:  int   = 0
     gaze_quadrant: str  = "CENTER"
     fraud_signal: bool  = False
-    timestamp:    str   = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    metadata:     dict  = field(default_factory=dict)
+    timestamp:    str   = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
 # All valid event types (paper §4 + §8 blueprint)
 EVENT_TYPES = {
@@ -101,7 +101,7 @@ class CVAgent:
     ATTENTION_WINDOW    = 300  # frames (10s) rolling window
     LOW_ATTENTION_THRESH = 0.35  # below this ratio = attention drift
 
-    def __init__(self, session_id: str, baseline: Optional[dict] = None):
+    def __init__(self, session_id: str, baseline: dict | None = None):
         self.session_id  = session_id
         self.baseline    = baseline or {"pitch": 0, "yaw": 0, "roll": 0}
 
@@ -157,12 +157,12 @@ class CVAgent:
         return "UP" if pitch > 0 else "DOWN"
 
     # ── Blink Rate Analysis (paper §4.2) ────────────────────────
-    def _update_blink_rate(self, eye_open: bool) -> Optional[RiskEvent]:
+    def _update_blink_rate(self, eye_open: bool) -> RiskEvent | None:
         is_blink = self._prev_eye_open and not eye_open
         self._prev_eye_open = eye_open
 
         if is_blink:
-            now = datetime.now(timezone.utc).timestamp()
+            now = datetime.now(UTC).timestamp()
             self._blink_timestamps.append(now)
             # Keep last 60 seconds
             self._blink_timestamps = [t for t in self._blink_timestamps if now - t < 60]
@@ -191,7 +191,7 @@ class CVAgent:
         return None
 
     # ── Secondary Person Detection (paper §4.6) ──────────────────
-    def _detect_secondary_person(self, face_count: int) -> Optional[RiskEvent]:
+    def _detect_secondary_person(self, face_count: int) -> RiskEvent | None:
         if face_count > 1:
             self._secondary_counter += 1
         else:
@@ -210,7 +210,7 @@ class CVAgent:
         return None
 
     # ── Lighting Anomaly Detection (paper §4) ───────────────────
-    def _check_lighting_anomaly(self, avg_brightness: Optional[float]) -> Optional[RiskEvent]:
+    def _check_lighting_anomaly(self, avg_brightness: float | None) -> RiskEvent | None:
         if avg_brightness is None:
             return None
         if self._lighting_baseline is None:
@@ -230,7 +230,7 @@ class CVAgent:
         return None
 
     # ── Attention Scoring (paper §4.4) ──────────────────────────
-    def _update_attention(self, is_on_screen: bool) -> Optional[RiskEvent]:
+    def _update_attention(self, is_on_screen: bool) -> RiskEvent | None:
         self._attention_window.append(is_on_screen)
         if len(self._attention_window) > self.ATTENTION_WINDOW:
             self._attention_window.pop(0)
@@ -252,7 +252,7 @@ class CVAgent:
         return None
 
     # ── Main Frame Processor ─────────────────────────────────────
-    def process(self, inference: dict) -> Optional[RiskEvent]:
+    def process(self, inference: dict) -> RiskEvent | None:
         """
         Consume one frame's inference result.
         Returns the highest-priority RiskEvent if any threshold was crossed.
@@ -303,7 +303,7 @@ class CVAgent:
                     avg_prev = sum(prev_vels) / len(prev_vels)
                     # If the snap-back direction is opposite to the reading sweep direction
                     if avg_prev * last_vel < 0 and abs(avg_prev) > 0.002:
-                         now_ts = datetime.now(timezone.utc).timestamp()
+                         now_ts = datetime.now(UTC).timestamp()
                          self._saccade_timestamps.append(now_ts)
                          self._saccade_timestamps = [t for t in self._saccade_timestamps if now_ts - t < 15]
 
@@ -386,7 +386,7 @@ class CVAgent:
             return ev  # Return immediately — highest priority
 
         # ── Head Turn (paper §4.5) ────────────────────────────
-        if yaw > self.YAW_HIGH and self._gaze_counter < self.GRACE_FRAMES:
+        if yaw > self.YAW_HIGH and self._gaze_counter < self.GRACE_FRAMES:  # noqa: SIM102
             # Log head turns even before full grace period if severe
             if yaw > self.YAW_CRIT and self._gaze_counter > 30:
                 ev = RiskEvent(

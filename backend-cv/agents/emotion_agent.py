@@ -15,7 +15,7 @@ Architecture:
 """
 import math
 import random
-from typing import Dict, List
+from typing import ClassVar
 
 
 class EmotionSecurityClassifier:
@@ -32,7 +32,7 @@ class EmotionSecurityClassifier:
     All outputs are confidence-calibrated with 95% CI. Never used for hiring.
     """
 
-    STATE_LABELS = ["NEUTRAL", "COGNITIVE_LOAD", "STRESS", "CONFUSION", "SPOOFING_ANOMALY"]
+    STATE_LABELS: ClassVar[list[str]] = ["NEUTRAL", "COGNITIVE_LOAD", "STRESS", "CONFUSION", "SPOOFING_ANOMALY"]
 
     def __init__(
         self,
@@ -50,10 +50,10 @@ class EmotionSecurityClassifier:
         self.stress_hrv_threshold = stress_hrv_threshold
         self.confusion_blink_threshold = confusion_blink_threshold
 
-        self._smoothed_state: Dict[str, float] = {s: 0.0 for s in self.STATE_LABELS}
-        self._history: List[Dict[str, float]] = []
+        self._smoothed_state: dict[str, float] = {s: 0.0 for s in self.STATE_LABELS}
+        self._history: list[dict[str, float]] = []
 
-    def _compute_gaze_entropy(self, gaze_x: List[float], gaze_y: List[float], bins: int = 8) -> float:
+    def _compute_gaze_entropy(self, gaze_x: list[float], gaze_y: list[float], bins: int = 8) -> float:
         if len(gaze_x) < 10 or len(gaze_y) < 10:
             return 0.5
         n = min(len(gaze_x), len(gaze_y))
@@ -80,12 +80,12 @@ class EmotionSecurityClassifier:
         max_entropy = math.log2(bins * bins)
         return entropy / max_entropy if max_entropy > 0 else 0.0
 
-    def _compute_hrv_coherence(self, heart_rate_history: List[float]) -> float:
+    def _compute_hrv_coherence(self, heart_rate_history: list[float]) -> float:
         if len(heart_rate_history) < 10:
             return 0.5
         rr_intervals = []
         for i in range(1, len(heart_rate_history)):
-            if heart_rate_history[i] != heart_rate_history[i - 1]:
+            if heart_rate_history[i] != heart_rate_history[i - 1] and heart_rate_history[i] > 0:
                 rr = 60.0 / heart_rate_history[i]
                 rr_intervals.append(rr)
         if len(rr_intervals) < 5:
@@ -96,7 +96,7 @@ class EmotionSecurityClassifier:
         hrv = rmssd / max(1e-6, mean_rr)
         return min(1.0, hrv / 0.1)
 
-    def _compute_blink_anomaly(self, eye_openness_history: List[float]) -> float:
+    def _compute_blink_anomaly(self, eye_openness_history: list[float]) -> float:
         if len(eye_openness_history) < 20:
             return 0.0
         blink_durations = []
@@ -118,14 +118,14 @@ class EmotionSecurityClassifier:
 
     def classify(
         self,
-        gaze_history_x: List[float],
-        gaze_history_y: List[float],
-        pupil_diameters: List[float],
-        heart_rate_history: List[float],
-        eye_openness_history: List[float],
+        gaze_history_x: list[float],
+        gaze_history_y: list[float],
+        pupil_diameters: list[float],
+        heart_rate_history: list[float],
+        eye_openness_history: list[float],
         head_pose_variance: float = 0.0,
         face_detected: bool = True,
-    ) -> Dict[str, any]:
+    ) -> dict[str, any]:
         """
         Classify current cognitive/affective state from biometric signals.
 
@@ -227,7 +227,7 @@ class EmotionSecurityClassifier:
         }
 
 
-def std(values: List[float]) -> float:
+def std(values: list[float]) -> float:
     n = len(values)
     if n < 2:
         return 0.0

@@ -105,6 +105,7 @@ export default function IDEView({ onSendCode }) {
               formatOnPaste: true,
               tabSize: 4,
               padding: { top: 16, bottom: 16 },
+              fontLigatures: true,
             }}
           />
         </div>

@@ -9,7 +9,7 @@ multi-person bounding box intrusions.
 """
 
 import math
-from typing import List, Dict, Any
+from typing import Any
 
 
 class Keypoint3D:
@@ -22,7 +22,7 @@ class Keypoint3D:
 
 
 class SkeletalFrame:
-    def __init__(self, timestamp_s: float, keypoints: List[Keypoint3D], person_id: int = 0):
+    def __init__(self, timestamp_s: float, keypoints: list[Keypoint3D], person_id: int = 0):
         self.timestamp_s = timestamp_s
         self.keypoints = {kp.index: kp for kp in keypoints}
         self.person_id = person_id
@@ -61,7 +61,7 @@ class KinematicAgentEvaluator:
     def euclidean_dist(kp1: Keypoint3D, kp2: Keypoint3D) -> float:
         return math.hypot(kp1.x - kp2.x, kp1.y - kp2.y)
 
-    def evaluate_frame(self, skeletons: List[Any]) -> Dict[str, Any]:
+    def evaluate_frame(self, skeletons: list[Any]) -> dict[str, Any]:
         """
         Evaluates a single video frame containing one or more detected skeletons.
         """
@@ -110,8 +110,7 @@ class KinematicAgentEvaluator:
                     ear = kps[ear_idx]
                     if wrist.visibility >= self.min_visibility and ear.visibility >= self.min_visibility:
                         dist = self.euclidean_dist(wrist, ear)
-                        if dist < min_ear_distance:
-                            min_ear_distance = dist
+                        min_ear_distance = min(min_ear_distance, dist)
                         if dist <= self.ear_reach_threshold:
                             hand_to_ear_flag = True
 
@@ -119,13 +118,12 @@ class KinematicAgentEvaluator:
             for wrist_idx in [self.LEFT_WRIST, self.RIGHT_WRIST]:
                 if wrist_idx in kps:
                     wrist = kps[wrist_idx]
-                    if wrist.visibility >= self.min_visibility:
-                        if (
-                            wrist.x < -self.off_camera_margin
-                            or wrist.x > 1.0 + self.off_camera_margin
-                            or wrist.y > 1.0 + self.off_camera_margin
-                        ):
-                            off_camera_reach_flag = True
+                    if wrist.visibility >= self.min_visibility and (
+                        wrist.x < -self.off_camera_margin
+                        or wrist.x > 1.0 + self.off_camera_margin
+                        or wrist.y > 1.0 + self.off_camera_margin
+                    ):
+                        off_camera_reach_flag = True
 
         # Calculate risk score
         risk_score = 0.0

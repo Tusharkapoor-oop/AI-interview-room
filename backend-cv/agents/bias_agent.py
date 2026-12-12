@@ -12,7 +12,7 @@ Returns typed BiasAuditResult with a safe/unsafe verdict.
 import json
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 log = logging.getLogger("aegis.bias_agent")
 
@@ -29,7 +29,7 @@ class BiasAuditResult:
     safe:         bool
     flags:        list[str]
     suggestion:   str = ""
-    timestamp:    str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    timestamp:    str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
     def to_dict(self) -> dict:
         return {
@@ -107,7 +107,7 @@ disability, national origin, citizenship, criminal history, or makes unfair cult
                     temperature=0.1,
                     response_format={"type": "json_object"},
                 )
-                data = json.loads(resp.choices[0].message.content)
+                data = json.loads(resp.choices[0].message.content or "{}")
                 result = BiasAuditResult(
                     question   = question,
                     safe       = bool(data.get("safe", True)),

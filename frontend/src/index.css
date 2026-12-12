@@ -1,11 +1,15 @@
 /* ================================================================
-   AEGIS INTERVIEW ROOM — Design System v5.0 DARK EDITION
-   Neon-Noir · Holographic · World-Class 0.1%
-   Advanced Biometric Proctoring & Assessment Platform
+   AEGIS INTERVIEW ROOM — Glossy Design System v6.0
+   Premium Glassmorphism · Holographic · Micro-Interactions
+   World-Class Biometric Proctoring & Assessment Platform
    ================================================================ */
 
 @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@200;300;400;500;600;700;800;900&family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
 @import './lux/LuxTheme.css';
+@import './styles/design-tokens.css';
+@import './styles/glossy.css';
+@import './styles/animations.css';
+@import './styles/base.css';
 
 /* ──────────────────────────────────────────────────────────────
    GLOBAL OVERFLOW & VIEWPORT LOCK (ZERO BLEED BEYOND SCREEN)

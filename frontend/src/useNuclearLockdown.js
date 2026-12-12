@@ -33,6 +33,13 @@
 import { useEffect, useRef, useCallback, useState } from 'react';
 import { useAegisStore } from './useAegisStore';
 
+const ACTIVE_PHASES = new Set(['onboard', 'mode_select', 'identity', 'liveness', 'env_scan', 'calibration', 'interview', 'human_interviewer']);
+const VM_RENDERER_SIGNATURES = [
+  'llvmpipe', 'softpipe', 'swiftshader', 'vmware', 'virtualbox',
+  'parallels', 'microsoft basic render', 'mesa offscreen', 'google swiftshader',
+  'angle (guest angle)', 'virgl', 'vgpu', 'virtual',
+];
+
 // ── VECTOR 1: DOM Fingerprint Catalog ────────────────────────────────────────
 // 80+ known cheating/AI extensions sorted by category
 export const EXTENSION_THREAT_CATALOG = [
@@ -260,7 +267,7 @@ export function useNuclearLockdown(enabled = true) {
   const storageHashRef  = useRef(null);
   const fullscreenLost  = useRef(false);
 
-  const activePhases = new Set(['onboard', 'mode_select', 'identity', 'liveness', 'env_scan', 'calibration', 'interview', 'human_interviewer']);
+  const activePhases = ACTIVE_PHASES;
 
   const fireThreat = useCallback((type, severity, desc, threatId = null, showOverlay = false) => {
     if (!enabled || !activePhases.has(phase)) return;
@@ -282,7 +289,7 @@ export function useNuclearLockdown(enabled = true) {
       setHitlEvent({ type, desc, severity });
       addDetectedExtension?.({ type, desc, severity, ts: Date.now() });
     }
-  }, [enabled, phase, addRiskEvent, showToast, setHitlEvent, addDetectedExtension]);
+  }, [enabled, phase, activePhases, addRiskEvent, showToast, setHitlEvent, addDetectedExtension]);
 
   // ── VECTOR 1: DOM Fingerprinting ─────────────────────────────────────────
   const scanDOM = useCallback(() => {
@@ -327,7 +334,7 @@ export function useNuclearLockdown(enabled = true) {
           `iframe:${src}`, true);
       }
     });
-  }, [enabled, phase, fireThreat]);
+  }, [enabled, phase, activePhases, fireThreat]);
 
   // ── VECTOR 2: API Surface Detection ──────────────────────────────────────
   const scanGlobals = useCallback(() => {
@@ -352,7 +359,7 @@ export function useNuclearLockdown(enabled = true) {
         `Browser extension API active (chrome.runtime.id="${window.chrome.runtime.id}"). Extension installed and running.`,
         'chrome.runtime', false);
     }
-  }, [enabled, phase, fireThreat]);
+  }, [enabled, phase, activePhases, fireThreat]);
 
   // ── VECTOR 3: Network Interception ───────────────────────────────────────
   const origFetchRef = useRef(null);
@@ -409,7 +416,7 @@ export function useNuclearLockdown(enabled = true) {
         `synthetic:key:${syntheticCount.current}`,
         syntheticCount.current >= 3);
     }
-  }, [enabled, phase, fireThreat]);
+  }, [enabled, phase, activePhases, fireThreat]);
 
   const handlePaste = useCallback((e) => {
     if (!enabled || !activePhases.has(phase)) return;
@@ -418,7 +425,7 @@ export function useNuclearLockdown(enabled = true) {
         'Non-human paste event detected — extension or automation injecting text without physical keyboard interaction.',
         'synthetic:paste', true);
     }
-  }, [enabled, phase, fireThreat]);
+  }, [enabled, phase, activePhases, fireThreat]);
 
   // ── VECTOR 5: Timing Attack on Ad Blockers ────────────────────────────────
   const detectAdBlocker = useCallback(() => {
@@ -449,7 +456,7 @@ export function useNuclearLockdown(enabled = true) {
         }
       }
     } catch { /* cross-origin sheet — skip */ }
-  }, [enabled, phase, fireThreat]);
+  }, [enabled, phase, activePhases, fireThreat]);
 
   // ── VECTOR 7: Storage Tampering Detection ────────────────────────────────
   const computeStorageHash = () => {
@@ -477,7 +484,7 @@ export function useNuclearLockdown(enabled = true) {
         `storage:${currentHash}`, false);
     }
     storageHashRef.current = currentHash;
-  }, [enabled, phase, fireThreat]);
+  }, [enabled, phase, activePhases, fireThreat]);
 
   // ── VECTOR 8: Hidden iframe / Worker Detection ────────────────────────────
   const scanWorkers = useCallback(() => {
@@ -494,14 +501,16 @@ export function useNuclearLockdown(enabled = true) {
         }
       }).catch(() => {});
     }
-  }, [enabled, phase, fireThreat]);
+  }, [enabled, phase, activePhases, fireThreat]);
 
   // ── VECTOR 9: Fullscreen + Focus Lock (P2-2: accessibility-safe) ─────────
   const requestFullscreen = useCallback(() => {
     const { relaxedProctoringEnabled, accommodationRequested } = useAegisStore.getState();
     if (accommodationRequested || relaxedProctoringEnabled) return;
     if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
-      document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+      // requestFullscreen may return undefined in older engines — wrap safely.
+      const p = document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+      if (p && typeof p.catch === 'function') p.catch(() => {});
     }
   }, []);
 
@@ -516,7 +525,7 @@ export function useNuclearLockdown(enabled = true) {
         `fullscreen:exit:${Date.now()}`, true);
       setTimeout(requestFullscreen, 2000);
     }
-  }, [enabled, phase, fireThreat, requestFullscreen]);
+  }, [enabled, phase, activePhases, fireThreat, requestFullscreen]);
 
   // ── VECTOR 10: Synthetic Clipboard ───────────────────────────────────────
   // Already covered in handlePaste above (isTrusted check)
@@ -528,12 +537,6 @@ export function useNuclearLockdown(enabled = true) {
   //   - navigator.hardwareConcurrency < 2 (VMs get 1-2 vCPUs)
   //   - screen.colorDepth < 24 (VMs report 16-bit color)
   //   - Performance timing jitter is lower in VMs (no hardware interrupt noise)
-  const VM_RENDERER_SIGNATURES = [
-    'llvmpipe', 'softpipe', 'swiftshader', 'vmware', 'virtualbox',
-    'parallels', 'microsoft basic render', 'mesa offscreen', 'google swiftshader',
-    'angle (guest angle)', 'virgl', 'vgpu', 'virtual',
-  ];
-
   const detectVirtualMachine = useCallback(() => {
     if (!enabled || !activePhases.has(phase)) return;
     const flags = [];
@@ -596,7 +599,7 @@ export function useNuclearLockdown(enabled = true) {
         false
       );
     }
-  }, [enabled, phase, fireThreat]);
+  }, [enabled, phase, activePhases, fireThreat]);
 
   // ── Mount Everything ─────────────────────────────────────────────────────
   useEffect(() => {
@@ -621,10 +624,17 @@ export function useNuclearLockdown(enabled = true) {
     document.addEventListener('paste', handlePaste, true);
     document.addEventListener('fullscreenchange', handleFullscreenChange);
 
-    // MutationObserver (Vector 1 continuous)
+    // MutationObserver (Vector 1 continuous) — debounced: un-debounced scans
+    // on every DOM mutation can saturate the main thread during heavy UI
+    // updates (typing indicators, waveform frames).
+    let mutTimer = null;
     const mutObserver = new MutationObserver(() => {
-      scanDOM();
-      scanStylesheets();
+      if (mutTimer !== null) return;
+      mutTimer = setTimeout(() => {
+        mutTimer = null;
+        scanDOM();
+        scanStylesheets();
+      }, 250);
     });
     mutObserver.observe(document.documentElement, { childList: true, subtree: true, attributes: true });
 
@@ -643,6 +653,7 @@ export function useNuclearLockdown(enabled = true) {
       document.removeEventListener('paste', handlePaste, true);
       document.removeEventListener('fullscreenchange', handleFullscreenChange);
       mutObserver.disconnect();
+      if (mutTimer !== null) clearTimeout(mutTimer);
       clearInterval(domInterval);
       clearInterval(globalInterval);
       clearInterval(storageInterval);
@@ -650,7 +661,8 @@ export function useNuclearLockdown(enabled = true) {
       clearInterval(cssInterval);
       unpatchNetwork();
     };
-  }, [enabled, phase, scanDOM, scanGlobals, detectAdBlocker, scanStylesheets, scanWorkers,
+  }, [enabled, phase, activePhases, scanDOM, scanGlobals, detectAdBlocker, scanStylesheets, scanWorkers,
+      detectVirtualMachine,
       patchNetwork, unpatchNetwork, handleKeydown, handlePaste, handleFullscreenChange,
       checkStorageTampering, requestFullscreen]);
 

@@ -4,6 +4,7 @@ High-level facade over all 4 memory tiers.
 Used directly in main.py to initialize the memory subsystem.
 """
 import logging
+
 from .vector_store import VectorStore
 
 log = logging.getLogger("aegis.memory.manager")

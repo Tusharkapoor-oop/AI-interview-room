@@ -13,6 +13,7 @@ import React, { useRef, useState, useEffect } from 'react';
 import { Canvas } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
 import { useAegisStore, getGlobalCameraStream } from './useAegisStore';
+import { useWebSocket } from './useWebSocket';
 import IntegrityGauge from './IntegrityGauge';
 import CyberAvatar from './CyberAvatar';
 import HITLPanel from './HITLPanel';
@@ -27,30 +28,33 @@ import ExtensionThreatCatalog from './ExtensionThreatCatalog';
 function VideoWithGhost({ ghostEnabled, telemetry }) {
   const videoRef = useRef(null);
   const screenRef = useRef(null);
-  const [hasScreenShare, setHasScreenShare] = useState(!!window.aegisScreenStream);
+  const screenStream = useAegisStore(s => s._screenStream);
+  const [hasScreenShare, setHasScreenShare] = useState(!!screenStream);
 
   useEffect(() => {
     getGlobalCameraStream()
       .then(s => { if (videoRef.current) videoRef.current.srcObject = s; })
       .catch(() => {});
-      
-    if (window.aegisScreenStream) {
+
+    if (screenStream) {
       if (screenRef.current) {
-        screenRef.current.srcObject = window.aegisScreenStream;
+        screenRef.current.srcObject = screenStream;
       }
-      const stream = window.aegisScreenStream;
-      const track = stream.getVideoTracks()[0];
+      const track = screenStream.getVideoTracks()[0];
       if (track) {
         track.addEventListener('ended', () => setHasScreenShare(false));
       }
+      // hasScreenShare is derived from the store stream (useState init +
+      // 'ended' listener) — no synchronous setState needed here.
     }
 
     return () => {
-      if (window.aegisScreenStream) {
-        window.aegisScreenStream.getTracks().forEach(t => t.stop());
+      if (screenStream) {
+        screenStream.getTracks().forEach(t => t.stop());
+        useAegisStore.getState()._setScreenStream(null);
       }
     };
-  }, []);
+  }, [screenStream]);
 
   return (
     <div style={{ display: 'flex', width: '100%', height: '100%', position: 'absolute', top: 0, left: 0 }}>
@@ -349,7 +353,7 @@ export default function CommandCenter() {
     integrityScore, ghostViewEnabled, toggleGhostView,
     sessionSeconds,
     hitlEvent, clearHitlEvent,
-    agentStatuses, sessionId,
+    agentStatuses, sessionId, setHitlEvent, setServerIntegrityScore,
     accommodationRequested,
     relaxedProctoringEnabled,
     setRelaxedProctoringEnabled
@@ -362,6 +366,26 @@ export default function CommandCenter() {
   };
 
   const summaryScore = integrityScore;
+
+  // ── Recruiter HITL socket (/ws/recruiter/{sessionId}) ──
+  const WS_BASE = import.meta.env.VITE_WS_URL || `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`;
+  const recruiterUrl = sessionId ? `${WS_BASE}/ws/recruiter/${sessionId}` : null;
+  const handleRecruiter = React.useCallback((data) => {
+    if (!data || typeof data !== 'object') return;
+    if (Number.isFinite(data.score)) setServerIntegrityScore(data.score);
+    if (data.type === 'HITL_ESCALATION' || data.type === 'HITL_CODE_PLAGIARISM') {
+      // Backend hub broadcasts { session, score, message, options, expires }.
+      setHitlEvent({
+        type: data.type,
+        message: data.message || 'Action required.',
+        options: data.options || ['CONTINUE', 'WARN_CANDIDATE', 'TERMINATE'],
+        expires: data.expires ?? 30,
+        session_id: data.session_id || data.session || sessionId,
+        score: data.score,
+      });
+    }
+  }, [sessionId, setHitlEvent, setServerIntegrityScore]);
+  const { send: sendRecruiterDecision } = useWebSocket(recruiterUrl, handleRecruiter, { connect: Boolean(recruiterUrl) });
 
   // Mock transcript data
   const transcript = [
@@ -378,9 +402,8 @@ export default function CommandCenter() {
       <HITLPanel 
         event={hitlEvent} 
         onDecision={(decision) => {
-          console.log("Recruiter decision:", decision);
+          sendRecruiterDecision({ action: decision.action, session_id: decision.session_id || sessionId });
           clearHitlEvent();
-          // In production: send decision via recruiter WebSocket
         }}
         onDismiss={clearHitlEvent}
       />

@@ -106,27 +106,22 @@ export default function LivenessChallenge() {
 
   // PlrChallenge state
   const [plrFlashBrightness, setPlrFlashBrightness] = useState(null);
-  // eslint-disable-next-line no-unused-vars, @typescript-eslint/no-unused-vars
   const [plrDone, setPlrDone] = useState(false);
-
-
   const videoRef   = useRef(null);
   const canvasRef  = useRef(null);
   const timerRef   = useRef(null);
-  const rafRef     = useRef(null);
+  const gotchaIntervalRef = useRef(null);
   const streamRef  = useRef(null);
   const gazeHitsRef = useRef(0);
   const gotchaValidatedRef = useRef(false);
   const biometricPassedRef = useRef(false);
   const poseHistoryRef = useRef([]);
-
   const [cameraAvailable, setCameraAvailable] = useState(null);
 
   // WebSocket to backend ws/cv
   const handleCv = useCallback((data) => {
     if (data.status !== 'ok') return;
 
-    // Store pose history for kinematic HUD
     if (data.pose) {
       poseHistoryRef.current.push(data.pose);
       if (poseHistoryRef.current.length > 30) {
@@ -149,7 +144,6 @@ export default function LivenessChallenge() {
       }
     }
 
-    // L-4: Gotcha validation using backend hand/pose data
     if (gotchaActive && !gotchaValidatedRef.current) {
       let valid = false;
       if (gotchaPrompt.includes('hand')) {
@@ -168,14 +162,12 @@ export default function LivenessChallenge() {
       }
     }
 
-    // L-2: Gaze dot validation
     if (started && !passed && !failed && !gotchaActive) {
       const expectedX = dotPos.x;
       const expectedY = dotPos.y;
       const actualH = data.eye_gaze?.h || 0;
       const actualV = data.eye_gaze?.v || 0;
 
-      // Map expected visual degrees to normalized gaze coords
       const expectedHN = expectedX / 60;
       const expectedVN = -expectedY / 40;
 
@@ -193,7 +185,6 @@ export default function LivenessChallenge() {
 
   const { send: sendFrame, status: cvStatus } = useWebSocket(CV_WS, handleCv);
 
-  // Camera setup
   useEffect(() => {
     getGlobalCameraStream()
       .then(stream => {
@@ -208,13 +199,13 @@ export default function LivenessChallenge() {
 
     return () => {
       clearTimeout(timerRef.current);
-      cancelAnimationFrame(rafRef.current);
+      if (gotchaIntervalRef.current) clearInterval(gotchaIntervalRef.current);
     };
   }, [showToast]);
 
-  // L-1: Frame capture loop — send real frames to backend ws/cv
   useEffect(() => {
-    if (!started || cvStatus !== 'connected') return;
+    if (!started && !gotchaActive) return;
+    if (cvStatus !== 'connected') return;
     const id = setInterval(() => {
       if (!videoRef.current || !canvasRef.current) return;
       const ctx = canvasRef.current.getContext('2d');
@@ -227,22 +218,29 @@ export default function LivenessChallenge() {
           type: 'frame',
           data: dataUrl,
           stimulus_brightness: plrFlashBrightness,
+          ...(gotchaActive ? { gotcha_prompt: gotchaPrompt } : {}),
+        }));
+      } else if (gotchaActive) {
+        // Gotcha phase runs before the trajectory starts — frames must flow
+        // now or the backend never validates the action.
+        sendFrame(JSON.stringify({
+          type: 'frame',
+          data: dataUrl,
+          gotcha_prompt: gotchaPrompt,
         }));
       } else {
         sendFrame(dataUrl);
       }
     }, 150);
     return () => clearInterval(id);
-  }, [started, cvStatus, sendFrame, plrFlashBrightness]);
+  }, [started, gotchaActive, gotchaPrompt, cvStatus, sendFrame, plrFlashBrightness]);
 
-  // L-9: Gate Skip button behind biometric check
   const handleSkip = useCallback(() => {
     if (!biometricPassedRef.current) {
       showToast('Complete at least one biometric check (gaze or PLR) before skipping.', 'warning', 4000);
       return;
     }
     clearTimeout(timerRef.current);
-    cancelAnimationFrame(rafRef.current);
     setLivenessPassed(true);
     if (setPlrPassed) setPlrPassed(true);
     showToast('Liveness proceeding with partial biometric verification.', 'warning');
@@ -319,6 +317,7 @@ export default function LivenessChallenge() {
       setGotchaCountdown(counter);
       if (counter <= 0) {
         clearInterval(gotchaInterval);
+        gotchaIntervalRef.current = null;
         setGotchaActive(false);
         if (!gotchaValidatedRef.current) {
           showToast('Gotcha action not detected — continuing with reduced trust.', 'warning', 4000);
@@ -326,12 +325,11 @@ export default function LivenessChallenge() {
         runTrajectoryDotChallenge(traj);
       }
     }, 1000);
+    gotchaIntervalRef.current = gotchaInterval;
   }, [runTrajectoryDotChallenge, showToast]);
 
   const currentStep = trajectory[step] || {};
   const progressPct = trajectory.length > 0 ? (step / trajectory.length) * 100 : 0;
-
-  // L-10: Real kinematic HUD data from backend (computed in handleCv)
 
   const handlePlrBrightness = useCallback((brightness) => {
     setPlrFlashBrightness(brightness);
@@ -345,6 +343,10 @@ export default function LivenessChallenge() {
     }
   }, []);
 
+  const isSaccade = currentStep.type === 'saccade';
+  const isBlink   = currentStep.type === 'blink';
+  const isPursuit = currentStep.type === 'pursuit';
+
   return (
     <div className="liveness-shell">
       <div className="aurora-bg">
@@ -356,19 +358,20 @@ export default function LivenessChallenge() {
         <AnimatedDot x={dotPos.x} y={dotPos.y} type={currentStep.type} />
       )}
 
-      <div className="liveness-card">
+      <div className="liveness-card" style={{
+        padding:'32px 36px',
+        background:'linear-gradient(145deg, rgba(19, 30, 50, 0.94), rgba(9, 15, 27, 0.96))',
+        boxShadow:'var(--gloss-inner),0 28px 90px rgba(0,0,0,0.48)',
+        borderColor:'var(--glass-border)',
+      }}>
         <div style={{ textAlign: 'center', marginBottom: 20 }}>
-          <div style={{
+          <div className="section-tag" style={{
             fontSize: '0.6rem', fontWeight: 700, letterSpacing: '3px',
             textTransform: 'uppercase', color: 'var(--aegis-blue)', marginBottom: 6
           }}>
             LAYER 2 — LIVENESS DETECTION
           </div>
-          <h2 style={{
-            fontSize: '1.5rem', fontWeight: 900,
-            background: 'linear-gradient(135deg, #fff, #4cc9f0)',
-            WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent', marginBottom: 8
-          }}>
+          <h2 className="section-title" style={{ marginBottom: 8 }}>
             {passed
               ? '✓ Liveness Verified'
               : failed
@@ -385,7 +388,7 @@ export default function LivenessChallenge() {
               : gotchaActive
               ? <><strong style={{ color: 'var(--aegis-amber)' }}>{gotchaPrompt}</strong></>
               : started
-              ? <>Follow the <strong style={{ color: currentStep.type === 'saccade' ? 'var(--aegis-red)' : currentStep.type === 'blink' ? 'var(--aegis-amber)' : 'var(--aegis-cyan)' }}>{challenge}</strong></>
+              ? <>Follow the <strong style={{ color: isSaccade ? 'var(--aegis-red)' : isBlink ? 'var(--aegis-amber)' : 'var(--aegis-cyan)' }}>{challenge}</strong></>
               : 'Your gaze response to randomized visual stimuli will be analyzed to confirm live presence. Cannot be bypassed with a photo or pre-recorded video.'}
           </p>
         </div>
@@ -399,7 +402,8 @@ export default function LivenessChallenge() {
             style={{
               width: '100%', maxWidth: 420, borderRadius: 'var(--r-lg)',
               border: `2px solid ${passed ? 'var(--aegis-green)' : failed ? 'var(--aegis-red)' : 'var(--border-blue)'}`,
-              transform: 'scaleX(-1)', display: 'block', margin: '0 auto'
+              transform: 'scaleX(-1)', display: 'block', margin: '0 auto',
+              background:'rgba(0,0,0,0.2)',
             }}
           />
 
@@ -408,19 +412,20 @@ export default function LivenessChallenge() {
               position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column',
               alignItems: 'center', justifyContent: 'center',
               background: 'rgba(0,0,0,0.65)', borderRadius: 'var(--r-lg)',
-              padding: 20, textAlign: 'center', zIndex: 50
+              padding: 20, textAlign: 'center', zIndex: 50,
+              backdropFilter:'blur(8px)',
             }}>
-              <div style={{ fontSize: '1rem', fontWeight: 800, color: 'var(--aegis-cyan)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '1px' }}>
+              <div className="section-tag" style={{ fontSize: '1rem', fontWeight: 800, color: 'var(--aegis-cyan)', marginBottom: 8 }}>
                 Gotcha Biometric Challenge
               </div>
               <div style={{ fontSize: '0.82rem', color: '#fff', marginBottom: 16, padding: '0 20px', lineHeight: 1.5 }}>
                 {gotchaPrompt}
               </div>
-              <div style={{ fontSize: '2.5rem', fontWeight: 800, color: 'var(--aegis-amber)', fontFamily: 'var(--mono)' }}>
+              <div className="gotcha-timer" style={{ fontSize: '2.5rem', fontWeight: 800, color: 'var(--aegis-amber)', fontFamily: 'var(--mono)' }}>
                 {gotchaCountdown}s
               </div>
               {gotchaValidated && (
-                <div style={{ marginTop: 12, color: 'var(--aegis-green)', fontSize: '0.8rem', fontWeight: 700 }}>
+                <div className="badge badge-success" style={{ marginTop: 12, fontSize: '0.8rem', fontWeight: 700 }}>
                   ✓ Action detected
                 </div>
               )}
@@ -429,17 +434,19 @@ export default function LivenessChallenge() {
 
           {!started && !passed && !gotchaActive && (
             <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}>
-              <div style={{ width: 150, height: 190, border: '2px dashed rgba(59,130,246,0.5)', borderRadius: '50%' }} />
+              <div style={{ width: 150, height: 190, border: '2px dashed rgba(122,168,255,0.5)', borderRadius: '50%' }} />
             </div>
           )}
 
           {started && !passed && !failed && !gotchaActive && (
             <div style={{ position: 'absolute', bottom: 8, left: 0, right: 0, display: 'flex', justifyContent: 'center', gap: 8 }}>
               <div className="liveness-type-badge" style={{
-                background: currentStep.type === 'saccade' ? 'rgba(239,68,68,0.2)' : currentStep.type === 'blink' ? 'rgba(245,158,11,0.2)' : 'rgba(59,130,246,0.2)',
-                border: `1px solid ${currentStep.type === 'saccade' ? 'var(--aegis-red)' : currentStep.type === 'blink' ? 'var(--aegis-amber)' : 'var(--aegis-blue)'}`
+                background: isSaccade ? 'rgba(239,68,68,0.2)' : isBlink ? 'rgba(245,158,11,0.2)' : 'rgba(96,165,250,0.2)',
+                border: `1px solid ${isSaccade ? 'var(--aegis-red)' : isBlink ? 'var(--aegis-amber)' : 'var(--aegis-blue)'}`,
+                padding:'5px 10px', borderRadius:'999px',
+                fontSize:'0.72rem', fontWeight:700, color: isSaccade ? 'var(--aegis-red)' : isBlink ? 'var(--aegis-amber)' : 'var(--aegis-blue)',
               }}>
-                {currentStep.type === 'saccade' ? '⚡ Quick Jump' : currentStep.type === 'blink' ? '👁 Blink' : '🎯 Smooth Track'} — Point {step + 1}/{trajectory.length}
+                {isSaccade ? '⚡ Quick Jump' : isBlink ? '👁 Blink' : isPursuit ? '🎯 Smooth Pursuit' : '🎯 Smooth Track'} — Point {step + 1}/{trajectory.length}
               </div>
             </div>
           )}
@@ -448,12 +455,12 @@ export default function LivenessChallenge() {
         {started && !passed && !failed && (
           <>
             <div className="liveness-progress-track" style={{ margin: '16px 0' }}>
-              <div className="liveness-progress-fill" style={{ width: `${progressPct}%` }} />
+              <div className="liveness-progress-fill" style={{ width: `${progressPct}%`, background:'linear-gradient(90deg, #4cc9f0, #a78bfa)' }} />
             </div>
-            <div style={{
+            <div className="metric-box" style={{
               padding: '8px 12px', background: 'rgba(0, 0, 0, 0.45)',
               border: '1px solid rgba(16,185,129,0.3)', borderRadius: 8, marginBottom: 14,
-              fontFamily: 'var(--mono)', fontSize: '0.66rem', color: 'var(--aegis-green)', textAlign: 'left'
+              fontFamily: 'var(--mono)', fontSize: '0.66rem', color: 'var(--aegis-green)', textAlign: 'left',
             }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4, color: 'var(--aegis-gold)' }}>
                 <span>📐 v_RMS = √(1/M · Σ ‖x(t)−x(t−Δt)‖² / Δt²)</span>
@@ -466,6 +473,9 @@ export default function LivenessChallenge() {
               <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 4, color: 'var(--text-2)', fontSize: '0.6rem' }}>
                 <span>CV Engine: {cvStatus === 'connected' ? '● Online' : '○ Offline'}</span>
                 <span>Gaze Hits: {gazeHits}/{GAZE_REQUIRED_HITS}</span>
+                <span style={{ color: plrDone ? 'var(--aegis-green)' : 'var(--text-3)' }}>
+                  PLR: {plrDone ? '✓ Verified' : '○ Pending'}
+                </span>
               </div>
             </div>
           </>
@@ -506,11 +516,12 @@ export default function LivenessChallenge() {
           {!passed && (
             <button
               onClick={handleSkip}
+              disabled={!biometricPassed}
               style={{
                 width: '100%',
                 padding: '12px 20px',
-                background: biometricPassed ? 'rgba(245,158,11,0.12)' : 'rgba(100,100,100,0.12)',
-                border: `1px solid ${biometricPassed ? 'rgba(245,158,11,0.4)' : 'rgba(100,100,100,0.3)'}`,
+                background: biometricPassed ? 'rgba(245,158,11,0.15)' : 'rgba(100,100,100,0.12)',
+                border: `1px solid ${biometricPassed ? 'rgba(245,158,11,0.5)' : 'rgba(100,100,100,0.3)'}`,
                 borderRadius: 'var(--r-md)',
                 color: biometricPassed ? 'var(--aegis-amber)' : 'var(--text-3)',
                 fontSize: '0.82rem',
@@ -526,13 +537,13 @@ export default function LivenessChallenge() {
               }}
               onMouseEnter={e => {
                 if (!biometricPassed) return;
-                e.currentTarget.style.background = 'rgba(245,158,11,0.22)';
+                e.currentTarget.style.background = 'rgba(245,158,11,0.25)';
                 e.currentTarget.style.borderColor = 'var(--aegis-amber)';
               }}
               onMouseLeave={e => {
                 if (!biometricPassed) return;
-                e.currentTarget.style.background = 'rgba(245,158,11,0.12)';
-                e.currentTarget.style.borderColor = 'rgba(245,158,11,0.4)';
+                e.currentTarget.style.background = 'rgba(245,158,11,0.15)';
+                e.currentTarget.style.borderColor = 'rgba(245,158,11,0.5)';
               }}
             >
               {biometricPassed ? (
@@ -545,11 +556,7 @@ export default function LivenessChallenge() {
 
           {passed && (
             <>
-              <div style={{
-                padding: 12, background: 'rgba(16,185,129,0.08)',
-                border: '1px solid rgba(16,185,129,0.3)', borderRadius: 10,
-                textAlign: 'center', fontSize: '0.78rem', color: 'var(--aegis-green)'
-              }}>
+              <div className="badge badge-success" style={{ padding: 12, textAlign: 'center', fontSize: '0.78rem', background: 'rgba(16,185,129,0.08)', border: '1px solid rgba(16,185,129,0.3)', borderRadius: 10 }}>
                 ✓ Liveness verified — proceeding to environment scan…
               </div>
               <button className="btn-premium success" style={{ width: '100%' }}
@@ -562,7 +569,7 @@ export default function LivenessChallenge() {
           {failed && (
             <div style={{ padding: 16, background: 'rgba(239,68,68,0.1)', border: '1px solid var(--aegis-red)', borderRadius: 'var(--r-md)', textAlign: 'center' }}>
               <div style={{ fontSize: 24, marginBottom: 8 }}>🚫</div>
-              <div style={{ fontSize: '0.85rem', color: 'var(--aegis-red)', fontWeight: 800, marginBottom: 12 }}>
+              <div className="section-title" style={{ fontSize: '0.85rem', color: 'var(--aegis-red)', fontWeight: 800, marginBottom: 12 }}>
                 BIOMETRIC LIVENESS VERIFICATION FLAG
               </div>
               <div style={{ display: 'flex', gap: 10, flexDirection: 'column' }}>
@@ -592,14 +599,14 @@ export default function LivenessChallenge() {
         </div>
 
         {result && (
-          <div className="liveness-result-box" style={{
-            marginTop: 12,
+          <div className="premium-card" style={{
+            marginTop: 12, padding: '16px 20px',
+            background: passed ? 'rgba(16,185,129,0.05)' : 'rgba(239,68,68,0.05)',
             borderColor: passed ? 'var(--aegis-green)' : 'var(--aegis-red)',
-            background: passed ? 'rgba(16,185,129,0.05)' : 'rgba(239,68,68,0.05)'
           }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
               <span style={{ fontSize: '0.7rem', color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '1px' }}>Gaze Liveness Confidence</span>
-              <span style={{ fontFamily: 'var(--mono)', fontWeight: 800, color: passed ? 'var(--aegis-green)' : 'var(--aegis-red)' }}>
+              <span className="stat-value" style={{ fontFamily: 'var(--mono)', fontWeight: 800, color: passed ? 'var(--aegis-green)' : 'var(--aegis-red)' }}>
                 {(result.confidence * 100).toFixed(0)}%
               </span>
             </div>
@@ -609,7 +616,7 @@ export default function LivenessChallenge() {
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
               <span style={{ fontSize: '0.7rem', color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '1px' }}>Gaze Verdict</span>
-              <span style={{ fontWeight: 800, color: passed ? 'var(--aegis-green)' : 'var(--aegis-red)' }}>
+              <span className="badge" style={{ fontWeight: 800, color: passed ? 'var(--aegis-green)' : 'var(--aegis-red)', background: passed ? 'rgba(16,185,129,0.15)' : 'rgba(239,68,68,0.15)' }}>
                 {result.verdict}
               </span>
             </div>
@@ -631,10 +638,9 @@ export default function LivenessChallenge() {
           </div>
         )}
 
-
         <div style={{
           marginTop: 16, padding: '10px 14px',
-          background: 'rgba(59,130,246,0.04)', border: '1px solid rgba(59,130,246,0.12)',
+          background: 'rgba(96,165,250,0.04)', border: '1px solid rgba(96,165,250,0.12)',
           borderRadius: 'var(--r-md)', fontSize: '0.68rem', color: 'var(--text-3)', lineHeight: 1.6
         }}>
           <strong style={{ color: 'var(--aegis-blue)' }}>How it works:</strong> Your head's involuntary physiological micro-tremor (3D Euler angle variance: 0.02°–0.5° SD) and green-channel skin color oscillations (rPPG cardiac pulse: 54–132 BPM) are analyzed on the backend in real-time. These biological signals cannot be replicated by static photos, video replays, or deepfake injections. No screen flashing is required. All gaze analysis runs locally in your browser; heartbeat extraction runs server-side.

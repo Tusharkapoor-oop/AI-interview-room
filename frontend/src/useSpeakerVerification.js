@@ -31,11 +31,16 @@ const ENERGY_THRESHOLD = 0.08;     // skip verification if candidate is silent
 
 // Frequency bands for 13 MFCC-proxy bins (log-spaced 80Hz–8kHz at 44100 sample rate)
 // Maps FFT bins to perceptual frequency bands
+/**
+ * @param {number} fftSize
+ * @param {number} sampleRate
+ * @returns {[number, number][]}
+ */
 function getFeatureBinRanges(fftSize, sampleRate) {
   const nyquist = sampleRate / 2;
   const minHz = 80, maxHz = Math.min(8000, nyquist);
   const logMin = Math.log(minHz), logMax = Math.log(maxHz);
-  const ranges = [];
+  const ranges = /** @type {[number, number][]} */ ([]);
   for (let i = 0; i < FEATURE_BINS; i++) {
     const lo = Math.exp(logMin + (i     / FEATURE_BINS) * (logMax - logMin));
     const hi = Math.exp(logMin + ((i+1) / FEATURE_BINS) * (logMax - logMin));
@@ -46,14 +51,20 @@ function getFeatureBinRanges(fftSize, sampleRate) {
   return ranges;
 }
 
-/** Extract 13-bin spectral feature vector from FFT frequency data */
+/**
+ * @param {Uint8Array} freqData
+ * @param {[number, number][]} binRanges
+ * @returns {Float32Array}
+ */
 function extractFeatures(freqData, binRanges) {
   const features = new Float32Array(FEATURE_BINS);
   for (let i = 0; i < FEATURE_BINS; i++) {
-    const [lo, hi] = binRanges[i];
+    const range = binRanges[i];
+    if (!range) continue;
+    const [lo, hi] = range;
     let sum = 0, count = 0;
     for (let b = lo; b <= hi; b++) {
-      sum += freqData[b];
+      sum += freqData[b] ?? 0;
       count++;
     }
     features[i] = count > 0 ? sum / count : 0;
@@ -61,23 +72,30 @@ function extractFeatures(freqData, binRanges) {
   return features;
 }
 
-/** Cosine similarity between two Float32Array feature vectors */
+/**
+ * @param {Float32Array} a
+ * @param {Float32Array} b
+ * @returns {number}
+ */
 function cosineSimilarity(a, b) {
   let dot = 0, magA = 0, magB = 0;
   for (let i = 0; i < a.length; i++) {
-    dot  += a[i] * b[i];
-    magA += a[i] * a[i];
-    magB += b[i] * b[i];
+    dot  += (a[i] ?? 0) * (b[i] ?? 0);
+    magA += (a[i] ?? 0) * (a[i] ?? 0);
+    magB += (b[i] ?? 0) * (b[i] ?? 0);
   }
   const denom = Math.sqrt(magA) * Math.sqrt(magB);
   return denom > 0 ? dot / denom : 0;
 }
 
-/** Compute RMS energy from time domain data (detect speech vs silence) */
+/**
+ * @param {Uint8Array} timeDomainData
+ * @returns {number}
+ */
 function computeEnergy(timeDomainData) {
   let sum = 0;
   for (let i = 0; i < timeDomainData.length; i++) {
-    const s = timeDomainData[i] / 128.0 - 1.0;
+    const s = (timeDomainData[i] ?? 128) / 128.0 - 1.0;
     sum += s * s;
   }
   return Math.sqrt(sum / timeDomainData.length);
@@ -93,29 +111,38 @@ export function useSpeakerVerification(enabled = false) {
 
   const [enrollmentState, setEnrollmentState] = useState('idle'); // idle | recording | done | error
   const [enrollProgress, setEnrollProgress]   = useState(0);
-  const [localMatchScore, setLocalMatchScore]  = useState(null);
+  const [localMatchScore, setLocalMatchScore]  = useState(/** @type {number | null} */ (null));
 
-  const audioCtxRef    = useRef(null);
-  const analyserRef    = useRef(null);
-  const streamRef      = useRef(null);
-  const binRangesRef   = useRef(null);
-  const checkTimerRef  = useRef(null);
+  const audioCtxRef    = useRef(/** @type {AudioContext | null} */ (null));
+  const analyserRef    = useRef(/** @type {AnalyserNode | null} */ (null));
+  const streamRef      = useRef(/** @type {MediaStream | null} */ (null));
+  const binRangesRef   = useRef(/** @type {[number, number][] | null} */ (null));
+  const checkTimerRef  = useRef(/** @type {ReturnType<typeof setInterval> | null} */ (null));
   const mismatchCount  = useRef(0);
   const flaggedRef     = useRef(false);
-  const enrollBuffers  = useRef([]); // accumulated feature vectors during enrollment
+  const enrollBuffers  = useRef(/** @type {Float32Array[]} */ ([])); // accumulated feature vectors during enrollment
 
   // Initialize audio context + analyser
   const initAudio = useCallback(async () => {
-    if (audioCtxRef.current) return true;
+    if (audioCtxRef.current) {
+      // A suspended context (autoplay policy) silently yields no samples —
+      // resume it so verification doesn't go blind.
+      if (audioCtxRef.current.state === 'suspended') {
+        try { await audioCtxRef.current.resume(); } catch { /* ignore */ }
+      }
+      return true;
+    }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
       streamRef.current = stream;
-      audioCtxRef.current = new AudioContext();
-      analyserRef.current = audioCtxRef.current.createAnalyser();
-      analyserRef.current.fftSize = FFT_SIZE;
-      analyserRef.current.smoothingTimeConstant = 0.3;
-      audioCtxRef.current.createMediaStreamSource(stream).connect(analyserRef.current);
-      binRangesRef.current = getFeatureBinRanges(FFT_SIZE, audioCtxRef.current.sampleRate);
+      const audioCtx = new AudioContext();
+      audioCtxRef.current = audioCtx;
+      const analyser = audioCtx.createAnalyser();
+      analyserRef.current = analyser;
+      analyser.fftSize = FFT_SIZE;
+      analyser.smoothingTimeConstant = 0.3;
+      audioCtx.createMediaStreamSource(stream).connect(analyser);
+      binRangesRef.current = getFeatureBinRanges(FFT_SIZE, audioCtx.sampleRate);
       return true;
     } catch {
       return false;
@@ -168,11 +195,11 @@ export function useSpeakerVerification(enabled = false) {
         const profile = new Float32Array(FEATURE_BINS);
         for (const vec of enrollBuffers.current) {
           for (let i = 0; i < FEATURE_BINS; i++) {
-            profile[i] += vec[i];
+            profile[i] = (profile[i] ?? 0) + (vec[i] ?? 0);
           }
         }
         for (let i = 0; i < FEATURE_BINS; i++) {
-          profile[i] /= enrollBuffers.current.length;
+          profile[i] = (profile[i] ?? 0) / enrollBuffers.current.length;
         }
 
         setVoiceProfile(Array.from(profile));
@@ -219,29 +246,37 @@ export function useSpeakerVerification(enabled = false) {
   useEffect(() => {
     if (phase !== 'interview' || !enabled || !voiceProfile) return;
 
+    let cancelled = false;
+    let initTimer = null;
     initAudio().then(ok => {
-      if (!ok) return;
+      if (!ok || cancelled) return;
       // Initial verification after 10s (allow audio to stabilize)
-      const initTimer = setTimeout(() => {
+      initTimer = setTimeout(() => {
+        if (cancelled) return;
         verifyLive();
         checkTimerRef.current = setInterval(verifyLive, CHECK_INTERVAL);
       }, 10000);
-
-      return () => {
-        clearTimeout(initTimer);
-        clearInterval(checkTimerRef.current);
-      };
     });
 
     return () => {
-      clearInterval(checkTimerRef.current);
+      cancelled = true;
+      if (initTimer !== null) clearTimeout(initTimer);
+      if (checkTimerRef.current !== null) clearInterval(checkTimerRef.current);
+      // Stop the mic stream acquired for verification (cleanup on unmount
+      // only covers the unmount path; phase exit must release it too).
+      streamRef.current?.getTracks().forEach(t => t.stop());
+      streamRef.current = null;
+      void audioCtxRef.current?.close();
+      audioCtxRef.current = null;
+      analyserRef.current = null;
+      binRangesRef.current = null;
     };
   }, [phase, enabled, voiceProfile, verifyLive, initAudio]);
 
   // Cleanup on unmount
   useEffect(() => {
     return () => {
-      audioCtxRef.current?.close();
+      void audioCtxRef.current?.close();
       streamRef.current?.getTracks().forEach(t => t.stop());
     };
   }, []);

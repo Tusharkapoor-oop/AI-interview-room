@@ -1,4 +1,4 @@
-from typing import Dict, Any, List
+from typing import Any
 
 
 class BehavioralChannelScores:
@@ -32,7 +32,7 @@ class FusionAgentEvaluator:
 
     def __init__(
         self,
-        weights: Dict[str, float] = None,
+        weights: dict[str, float] | None = None,
         termination_threshold: float = 0.65,
         n_required_channels: int = MIN_CHANNELS_TO_FLAG,
         temporal_accumulation_windows: int = 3,
@@ -52,7 +52,7 @@ class FusionAgentEvaluator:
         self.n_required_channels = n_required_channels
         self.temporal_accumulation_windows = temporal_accumulation_windows
         self.temporal_decay_factor = temporal_decay_factor
-        self._temporal_history: List[TemporalWindowScore] = []
+        self._temporal_history: list[TemporalWindowScore] = []
 
     def _count_flagged_channels(self, scores: BehavioralChannelScores) -> int:
         return sum(
@@ -63,8 +63,8 @@ class FusionAgentEvaluator:
     def evaluate_session(
         self,
         scores: BehavioralChannelScores,
-        window_timestamp_s: float = None,
-    ) -> Dict[str, Any]:
+        window_timestamp_s: float | None = None,
+    ) -> dict[str, Any]:
         if window_timestamp_s is not None:
             self._temporal_history.append(TemporalWindowScore(window_timestamp_s, scores))
             max_history = self.temporal_accumulation_windows
@@ -144,10 +144,10 @@ class FusionAgentEvaluator:
 
     def evaluate_session_viproctor(
         self,
-        audio_spectrogram_features: List[float],
-        video_swin_features: List[float],
-        cross_modal_attention: List[float],
-    ) -> Dict[str, Any]:
+        audio_spectrogram_features: list[float],
+        video_swin_features: list[float],
+        cross_modal_attention: list[float],
+    ) -> dict[str, Any]:
         """
         Integration path for ViProctor-Transformer (SN Computer Science, Jan 2026).
         Currently a stub — replaces weighted fusion with cross-modal transformer when deployed.

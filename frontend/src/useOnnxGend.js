@@ -15,12 +15,7 @@
  * Real embeddings → high flatness, low kurtosis, broad energy
  * Synthetic/deepfake → low flatness, high kurtosis, concentrated energy
  */
-export function useOnnxGend() {
-  /**
-   * Compute a GenD-style deepfake score from a CLIP-like embedding vector.
-   * Returns { gend_score (0-1, higher=more likely fake), confidence }.
-   */
-  function computeScore(embedding, opts = {}) {
+function computeScore(embedding, opts = {}) {
     const { fallbackValue = 0.5 } = opts;
     if (!Array.isArray(embedding) || embedding.length < 8) {
       return { gend_score: fallbackValue, confidence: 0, explanation: 'insufficient dimensions' };
@@ -89,66 +84,75 @@ export function useOnnxGend() {
       explanation: gendScore > 0.75
         ? `Client-side heuristic flagged as potential deepfake: spectral flatness=${spectralFlatness.toFixed(3)}, kurtosis=${kurtosis.toFixed(2)}`
         : `Client-side heuristic passed (score=${gendScore.toFixed(3)})`,
-      _signals: { spectralFlatness, kurtosis, energyConcentration },
-    };
+     _signals: { spectralFlatness, kurtosis, energyConcentration },
+   };
+}
+
+/**
+ * Compute an approximate CLIP embedding from a canvas ImageData using
+ * a simplified feature extraction. Falls back to average pixel RGB + gradient stats.
+ * In production this would use ONNX Runtime to run actual CLIP.
+ */
+function extractEmbedding(imageData) {
+  if (!imageData || !imageData.data) {
+    return Array.from({ length: 12 }, () => Math.random() * 0.1);
   }
 
-  /**
-   * Compute an approximate CLIP embedding from a canvas ImageData using
-   * a simplified feature extraction. Falls back to average pixel RGB + gradient stats.
-   * In production this would use ONNX Runtime to run actual CLIP.
-   */
-  function extractEmbedding(imageData) {
-    if (!imageData || !imageData.data) {
-      return Array.from({ length: 12 }, () => Math.random() * 0.1);
-    }
+  const data = imageData.data;
+  const w = imageData.width || 224;
+  const h = imageData.height || 224;
 
-    const data = imageData.data;
-    const w = imageData.width || 224;
-    const h = imageData.height || 224;
+  // downsample to small grid for rudimentary features
+  const grid = 7;
+  const stepX = Math.max(1, Math.floor(w / grid));
+  const stepY = Math.max(1, Math.floor(h / grid));
 
-    // downsample to small grid for rudimentary features
-    const grid = 7;
-    const stepX = Math.max(1, Math.floor(w / grid));
-    const stepY = Math.max(1, Math.floor(h / grid));
-
-    const features = [];
-    for (let gy = 0; gy < grid; gy++) {
-      for (let gx = 0; gx < grid; gx++) {
-        let r = 0, g = 0, b = 0, count = 0;
-        const sy = gy * stepY, sx = gx * stepX;
-        for (let dy = 0; dy < stepY && sy + dy < h; dy++) {
-          const idx = ((sy + dy) * w + sx) * 4;
-          if (idx + 3 < data.length) {
-            r += data[idx];
-            g += data[idx + 1];
-            b += data[idx + 2];
-            count++;
-          }
-        }
-        if (count > 0) {
-          features.push(r / count / 255.0);
-          features.push(g / count / 255.0);
-          features.push(b / count / 255.0);
+  const features = [];
+  for (let gy = 0; gy < grid; gy++) {
+    for (let gx = 0; gx < grid; gx++) {
+      let r = 0, g = 0, b = 0, count = 0;
+      const sy = gy * stepY, sx = gx * stepX;
+      for (let dy = 0; dy < stepY && sy + dy < h; dy++) {
+        const idx = ((sy + dy) * w + sx) * 4;
+        if (idx + 3 < data.length) {
+          r += data[idx];
+          g += data[idx + 1];
+          b += data[idx + 2];
+          count++;
         }
       }
-    }
-
-    // Add horizontal gradient moments
-    let gradSum = 0;
-    for (let y = 1; y < Math.min(20, h); y++) {
-      const top = ((y - 1) * w) * 4;
-      const bot = (y * w) * 4;
-      if (bot + 3 < data.length) {
-        gradSum += Math.abs(data[bot] - data[top]) / 255.0;
+      if (count > 0) {
+        features.push(r / count / 255.0);
+        features.push(g / count / 255.0);
+        features.push(b / count / 255.0);
       }
     }
-    features.push(gradSum / Math.min(20, h));
-
-    // pad to at least 12 dims
-    while (features.length < 12) features.push(0.01);
-    return features;
   }
 
-  return { computeScore, extractEmbedding };
+  // Add horizontal gradient moments
+  let gradSum = 0;
+  for (let y = 1; y < Math.min(20, h); y++) {
+    const top = ((y - 1) * w) * 4;
+    const bot = (y * w) * 4;
+    if (bot + 3 < data.length) {
+      gradSum += Math.abs(data[bot] - data[top]) / 255.0;
+    }
+  }
+  features.push(gradSum / Math.min(20, h));
+
+  // pad to at least 12 dims
+  while (features.length < 12) features.push(0.01);
+  return features;
+}
+
+const STABLE_API = { computeScore, extractEmbedding };
+
+/**
+ * Pure functions (no React state/effects) — returned from a module-level
+ * constant so identities are stable across renders. InterviewArena's
+ * frame-capture effect depends on these; re-creating them per render
+ * starved the 150ms frame loop.
+ */
+export function useOnnxGend() {
+  return STABLE_API;
 }

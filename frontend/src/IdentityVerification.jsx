@@ -1,5 +1,5 @@
 /**
- * IdentityVerification.jsx — Layer 1: Identity Security v8.0
+ * IdentityVerification.jsx — Layer 1: Identity Security v6.0 GLOSSY
  * Camera-optional, 2D face mesh extraction and registration, proper phase flow.
  */
 import React, { useEffect, useRef, useState, useCallback } from 'react';
@@ -14,9 +14,23 @@ async function generateDeviceFingerprint() {
   ctx.fillStyle = 'rgba(0,255,0,0.5)'; ctx.fillRect(2,2,6,6);
   const h = canvas.toDataURL().slice(-32);
   const nav = typeof navigator !== 'undefined' ? navigator : {};
-  const s = [nav.userAgent||'',nav.language||'',(screen?.width||'?')+'x'+(screen?.height||'?'),screen?.colorDepth||'?',new Date().getTimezoneOffset(),nav.hardwareConcurrency||'?',nav.deviceMemory||'?',h].join('|');
-  let hash=0; for(let i=0;i<s.length;i++){hash=(hash<<5)-hash+s.charCodeAt(i);hash|=0;}
-  return 'DFP-'+Math.abs(hash).toString(16).toUpperCase().padStart(8,'0');
+  const scr = typeof screen !== 'undefined' ? screen : {};
+  const v = [
+    nav.userAgent || '',
+    nav.language || '',
+    `${scr.width || '?'}x${scr.height || '?'}`,
+    scr.colorDepth || '?',
+    new Date().getTimezoneOffset(),
+    nav.hardwareConcurrency || '?',
+    nav.deviceMemory || '?',
+    h,
+  ].join('|');
+  let hash = 0;
+  for (let i = 0; i < v.length; i += 1) {
+    hash = (hash << 5) - hash + v.charCodeAt(i);
+    hash |= 0;
+  }
+  return `DFP-${Math.abs(hash).toString(16).toUpperCase().padStart(8, '0')}`;
 }
 
 // ── 2D Face Mesh Extractor ────────────────────────────────────────
@@ -38,14 +52,6 @@ function extractFaceMesh2D(imageData, W, H) {
   for(let i=0;i<12;i++){const a=(i/12)*Math.PI*2;m.push({x:cx+Math.cos(a)*rx*.3,y:cy+ry*.35+Math.sin(a)*ry*.15});}
   for(let i=0;i<8;i++){const a=(i/8)*Math.PI*2;m.push({x:cx+Math.cos(a)*rx*.2,y:cy+ry*.35+Math.sin(a)*ry*.1});}
   return m.slice(0,68);
-}
-
-// eslint-disable-next-line react-refresh/only-export-components
-export function computeFaceSimilarity(m1,m2) {
-  if(!m1||!m2||m1.length!==m2.length) return 0;
-  let dot=0,a=0,b=0;
-  for(let i=0;i<m1.length;i++){dot+=m1[i].x*m2[i].x+m1[i].y*m2[i].y;a+=m1[i].x**2+m1[i].y**2;b+=m2[i].x**2+m2[i].y**2;}
-  return(!a||!b)?0:Math.min(1,dot/(Math.sqrt(a)*Math.sqrt(b)));
 }
 
 // ── Step: ID Upload ───────────────────────────────────────────────
@@ -100,13 +106,13 @@ function StepSelfieMatch({ onComplete }) {
       .catch(()=>{setCamOk(false);setCameraPermission('denied');});
   },[setCameraPermission]);
 
-  useEffect(()=>{startCam();},[]);
+  useEffect(()=>{startCam();},[startCam]);
 
   const capture=()=>{
     if(!vRef.current||!cRef.current) return;
     const ctx=cRef.current.getContext('2d');
     if(!ctx) return;
-    ctx.save();ctx.scale(-1,1);ctx.drawImage(vRef.current,-640,0,640,480);ctx.restore();
+    ctx.save();ctx.scale(-1,1);ctx.drawImage(vRef.current,0,0,640,480);ctx.restore();
     setCap(cRef.current.toDataURL('image/jpeg',0.9));
     setMesh(extractFaceMesh2D(ctx.getImageData(0,0,640,480),640,480));
   };
@@ -123,10 +129,10 @@ function StepSelfieMatch({ onComplete }) {
     <div className="id-step">
       <div className="id-step-icon">📷</div>
       <h3 className="id-step-title">Face Scan — Camera Unavailable</h3>
-      <div style={{padding:20,background:'rgba(245,158,11,0.08)',border:'1px solid rgba(245,158,11,0.3)',borderRadius:12,marginBottom:16,textAlign:'center'}}>
-        <div style={{fontSize:32,marginBottom:8}}>⚠️</div>
-        <div style={{fontWeight:700,color:'var(--aegis-amber)',marginBottom:6}}>Camera access denied.</div>
-        <div style={{fontSize:'0.78rem',color:'var(--text-2)',lineHeight:1.6}}>Biometric monitoring will be disabled. Trust score reduced.</div>
+      <div className="glossy-alert" style={{background:'rgba(245,158,11,0.08)',border:'1px solid rgba(245,158,11,0.3)',borderRadius:'var(--r-md)',marginBottom:16,textAlign:'center'}}>
+        <div className="glossy-alert-icon">⚠️</div>
+        <div className="glossy-alert-title" style={{fontWeight:700,color:'var(--aegis-amber)',marginBottom:6}}>Camera access denied.</div>
+        <div className="glossy-alert-desc" style={{fontSize:'0.78rem',color:'var(--text-2)',lineHeight:1.6}}>Biometric monitoring will be disabled. Trust score reduced.</div>
       </div>
       <button className="btn-secondary" onClick={startCam} style={{width:'100%',marginBottom:10}}>🔄 Try Camera Again</button>
       <button className="btn-premium" onClick={()=>onComplete({selfieVerified:false,cameraSkipped:true})} style={{width:'100%',background:'linear-gradient(135deg,var(--aegis-amber),#d97706)'}}>
@@ -142,22 +148,22 @@ function StepSelfieMatch({ onComplete }) {
       <p className="id-step-sub">Your 2D face mesh will be registered as a biometric baseline and continuously verified throughout the interview.</p>
       {!cap
         ? <div style={{position:'relative',width:'100%',maxWidth:360,margin:'0 auto'}}>
-            <video ref={vRef} autoPlay playsInline muted style={{width:'100%',borderRadius:'var(--r-lg)',border:'2px solid var(--border-blue)',transform:'scaleX(-1)',display:'block'}}/>
+            <video ref={vRef} autoPlay playsInline muted style={{width:'100%',borderRadius:'var(--r-lg)',border:'2px solid var(--border-blue)',transform:'scaleX(-1)',display:'block',background:'rgba(0,0,0,0.2)'}}/>
             <div style={{position:'absolute',inset:0,display:'flex',alignItems:'center',justifyContent:'center',pointerEvents:'none'}}>
-              <div style={{width:140,height:180,border:'2px dashed rgba(59,130,246,0.7)',borderRadius:'50%'}}/>
+              <div style={{width:140,height:180,border:'2px dashed rgba(122,168,255,0.7)',borderRadius:'50%'}}/>
             </div>
             <div style={{position:'absolute',bottom:8,left:0,right:0,textAlign:'center',fontSize:'0.68rem',color:'rgba(255,255,255,0.7)'}}>Align face within the oval</div>
-            {camOk===true&&<button className="btn-primary" style={{marginTop:12,width:'100%'}} onClick={capture}>📸 Capture &amp; Register Face</button>}
+            {camOk===true&&<button className="btn-primary" style={{marginTop:12,width:'100%'}} onClick={capture}>📸 Capture & Register Face</button>}
             {camOk===null&&<div style={{textAlign:'center',padding:12,color:'var(--text-3)',fontSize:'0.78rem'}}>Requesting camera…</div>}
           </div>
         : <div style={{textAlign:'center'}}>
             <div style={{position:'relative',display:'inline-block',marginBottom:16}}>
               <img src={cap} alt="Selfie" style={{width:200,height:200,objectFit:'cover',borderRadius:'50%',border:'2px solid var(--aegis-blue)'}}/>
-              {mesh&&<svg style={{position:'absolute',inset:0,width:'100%',height:'100%',borderRadius:'50%'}}>
-                {mesh.map((pt,i)=><circle key={i} cx={`${pt.x*100}%`} cy={`${pt.y*100}%`} r="2" fill="rgba(76,201,240,0.7)"/>)}
+              {mesh&&<svg style={{position:'absolute',inset:0,width:'200px',height:'200px',borderRadius:'50%'}}>
+                {mesh.map((pt,i)=><circle key={i} cx={`${pt.x*100}%`} cy={`${pt.y*100}%`} r="2" fill="rgba(122,168,255,0.7)"/>)}
               </svg>}
             </div>
-            {mesh&&<div style={{fontSize:'0.7rem',color:'var(--aegis-cyan)',marginBottom:12}}>⬡ {mesh.length} face landmarks extracted</div>}
+            {mesh&&<div className="id-mesh-count" style={{fontSize:'0.7rem',color:'var(--aegis-cyan)',marginBottom:12}}>⬡ {mesh.length} face landmarks extracted</div>}
             {!score&&<button className="btn-primary" onClick={register} disabled={matching}>{matching?<><span className="check-spinner"/> Registering…</>:'🔄 Register Face Baseline'}</button>}
             {score!==null&&<div className="id-result">
               <div className="id-result-row"><span>Match Score</span><strong style={{color:passed?'var(--aegis-green)':'var(--aegis-red)'}}>{(score*100).toFixed(1)}%</strong></div>
@@ -195,9 +201,10 @@ function StepVoiceEnroll({ onComplete }) {
     <div className="id-step">
       <div className="id-step-icon">🎤</div>
       <h3 className="id-step-title">Voiceprint — Mic Unavailable</h3>
-      <div style={{padding:16,background:'rgba(245,158,11,0.08)',border:'1px solid rgba(245,158,11,0.3)',borderRadius:12,marginBottom:16,textAlign:'center'}}>
-        <div style={{color:'var(--aegis-amber)',fontWeight:700}}>⚠️ Microphone access denied</div>
-        <div style={{fontSize:'0.76rem',color:'var(--text-2)',marginTop:4}}>Voice verification will be skipped.</div>
+      <div className="glossy-alert" style={{padding:16,background:'rgba(245,158,11,0.08)',border:'1px solid rgba(245,158,11,0.3)',borderRadius:'var(--r-md)',marginBottom:16,textAlign:'center'}}>
+        <div className="glossy-alert-icon">⚠️</div>
+        <div className="glossy-alert-title" style={{color:'var(--aegis-amber)',fontWeight:700}}>⚠️ Microphone access denied</div>
+        <div className="glossy-alert-desc" style={{fontSize:'0.76rem',color:'var(--text-2)',marginTop:4}}>Voice verification will be skipped.</div>
       </div>
       <button className="btn-secondary" onClick={()=>onComplete({voiceEnrolled:false,voiceSkipped:true})} style={{width:'100%'}}>⚡ Proceed Without Voice</button>
     </div>
@@ -207,13 +214,25 @@ function StepVoiceEnroll({ onComplete }) {
       <div className="id-step-icon">🎤</div>
       <h3 className="id-step-title">Voiceprint Enrollment</h3>
       <p className="id-step-sub">Say clearly: <strong style={{color:'var(--aegis-cyan)'}}>"I confirm my identity for this AEGIS interview"</strong></p>
-      <div style={{display:'flex',alignItems:'center',justifyContent:'center',gap:3,height:60,margin:'16px 0'}}>
-        {wav.map((h,i)=><div key={i} style={{width:6,height:h+'px',borderRadius:3,background:rec?'var(--aegis-cyan)':done?'var(--aegis-green)':'rgba(255,255,255,0.15)',transition:'height 0.1s'}}/>)}
+      <div className="glossy-meter" style={{display:'flex',alignItems:'center',justifyContent:'center',gap:3,height:60,margin:'16px 0'}}>
+        {wav.map((h, i) => (
+          <div
+            key={i}
+            className="glossy-meter-bar"
+            style={{
+              width: 6,
+              height: `${Math.max(6, h)}px`,
+              borderRadius: 3,
+              background: rec ? 'var(--aegis-cyan)' : done ? 'var(--aegis-green)' : 'rgba(255,255,255,0.15)',
+              transition: 'height 0.1s',
+            }}
+          />
+        ))}
       </div>
       {!rec&&!done&&<button className="btn-premium" style={{width:'100%'}} onClick={go}>🎙 Start 5-Second Enrollment</button>}
       {rec&&<div style={{textAlign:'center'}}>
-        <div style={{fontSize:'0.78rem',color:'var(--aegis-cyan)',marginBottom:8}}>🔴 Recording… {secs}s / 5s</div>
-        <div style={{height:4,background:'rgba(255,255,255,0.1)',borderRadius:2}}><div style={{height:'100%',width:`${(secs/5)*100}%`,background:'var(--aegis-cyan)',borderRadius:2,transition:'width 1s'}}/></div>
+        <div className="glossy-rec-label" style={{fontSize:'0.78rem',color:'var(--aegis-cyan)',marginBottom:8}}>🔴 Recording… {secs}s / 5s</div>
+        <div className="glossy-progress" style={{height:4,background:'rgba(255,255,255,0.1)',borderRadius:2}}><div style={{height:'100%',width:`${(secs/5)*100}%`,background:'var(--aegis-cyan)',borderRadius:2,transition:'width 1s'}}/></div>
       </div>}
       {done&&<div className="id-result">
         <div className="id-result-row"><span>Status</span><strong style={{color:'var(--aegis-green)'}}>✓ VOICEPRINT ENROLLED</strong></div>
@@ -230,7 +249,7 @@ function StepDeviceCheck({ onComplete }) {
   const run=async()=>{
     setScan(true);const fp=await generateDeviceFingerprint();
     let vc;
-      try{const devs=await navigator.mediaDevices.enumerateDevices();const labs=devs.filter(d=>d.kind==='videoinput').map(d=>d.label.toLowerCase());const keys=['obs','virtual','manycam','snap camera','droidcam','ndi','streamlabs'];vc={detected:keys.some(k=>labs.some(l=>l.includes(k)))};}catch{vc={detected:false};}
+    try{const devs=await navigator.mediaDevices.enumerateDevices();const labs=devs.filter(d=>d.kind==='videoinput').map(d=>d.label.toLowerCase());const keys=['obs','virtual','manycam','snap camera','droidcam','ndi','streamlabs'];vc={detected:keys.some(k=>labs.some(l=>l.includes(k)))};}catch{vc={detected:false};}
     await new Promise(r=>setTimeout(r,1500));setRes({fp,vc:vc.detected});setScan(false);
   };
   return (
@@ -240,11 +259,11 @@ function StepDeviceCheck({ onComplete }) {
       <p className="id-step-sub">Scanning for virtual cameras and unauthorized screen-sharing software.</p>
       {!res&&<button className="btn-premium" style={{width:'100%',marginTop:16}} onClick={run} disabled={scan}>{scan?<><span className="check-spinner"/> Scanning…</>:'🔍 Run Device Scan'}</button>}
       {res&&<div className="id-result">
-        <div className="id-result-row"><span>Device ID</span><strong style={{fontFamily:'var(--mono)',fontSize:'0.72rem'}}>{res.fp}</strong></div>
+        <div className="id-result-row"><span>Device ID</span><strong style={{fontFamily:'JetBrains Mono, var(--mono)',fontSize:'0.72rem'}}>{res.fp}</strong></div>
         <div className="id-result-row"><span>Virtual Camera</span><strong style={{color:res.vc?'var(--aegis-red)':'var(--aegis-green)'}}>{res.vc?'⚠ DETECTED':'✓ CLEAN'}</strong></div>
         {res.vc
-          ?<div style={{padding:12,background:'rgba(239,68,68,0.1)',border:'1px solid var(--aegis-red)',borderRadius:8,marginTop:12}}>
-            <div style={{fontWeight:700,color:'var(--aegis-red)',marginBottom:8}}>⚠ Virtual camera detected</div>
+          ?<div className="glossy-alert glossy-alert-danger" style={{padding:12,background:'rgba(239,68,68,0.1)',border:'1px solid var(--aegis-red)',borderRadius:8,marginTop:12}}>
+            <div className="glossy-alert-title" style={{fontWeight:700,color:'var(--aegis-red)',marginBottom:8}}>⚠ Virtual camera detected</div>
             <button className="btn-secondary" style={{width:'100%',marginBottom:8}} onClick={()=>setRes(null)}>🔄 Retry After Disconnecting</button>
             <button className="btn-premium" style={{width:'100%',background:'linear-gradient(135deg,var(--aegis-amber),#d97706)'}} onClick={()=>onComplete({deviceClean:false,fingerprint:res.fp,virtualCameraDetected:true})}>⚡ Proceed Anyway</button>
           </div>
@@ -264,10 +283,11 @@ const STEPS=[
 ];
 
 export default function IdentityVerification() {
-  const {setPhase,setIdentityData,setIdentityVerified,updateIntegrityScore}=useAegisStore();
+  const {setPhase,setIdentityData,setIdentityVerified,updateIntegrityScore,addRiskEvent}=useAegisStore();
   const [idx,setIdx]=useState(0);
   const [res,setRes]=useState({});
   const [done,setDone]=useState(false);
+  const bgRef=useRef(null);
 
   const next=(r)=>{
     const nr={...res,...r};setRes(nr);
@@ -277,85 +297,126 @@ export default function IdentityVerification() {
 
   const passed=res.deviceClean&&(res.selfieVerified||res.idVerified);
 
+  const stepsInfo = STEPS.map((s,i) => ({
+    icon: i < idx ? '✅' : i === idx ? s.icon : '○',
+    label: s.label,
+    color: i < idx ? '#10b981' : i === idx ? '#3b82f6' : 'rgba(255,255,255,0.45)',
+    bg: i < idx ? 'rgba(16,185,129,0.12)' : i === idx ? 'rgba(96,165,250,0.12)' : 'rgba(255,255,255,0.04)',
+    border: i < idx ? 'rgba(16,185,129,0.4)' : i === idx ? 'rgba(59,130,246,0.4)' : 'rgba(255,255,255,0.08)',
+  }));
+
   return (
-    <div style={{minHeight:'100vh',background:'var(--bg-primary)',display:'flex',flexDirection:'column',alignItems:'center',padding:'24px 16px',overflowY:'auto'}}>
-      <div className="aurora-bg"><div className="aurora-blob b1"/><div className="aurora-blob b3"/></div>
-      <div style={{textAlign:'center',marginBottom:24,zIndex:1}}>
-        <div style={{fontSize:'0.6rem',fontWeight:700,letterSpacing:'3px',textTransform:'uppercase',color:'var(--aegis-blue)',marginBottom:6}}>LAYER 1 — IDENTITY VERIFICATION</div>
-        <h2 style={{fontSize:'1.5rem',fontWeight:900,background:'linear-gradient(135deg,#fff,#4cc9f0)',WebkitBackgroundClip:'text',WebkitTextFillColor:'transparent'}}>Biometric Identity Registration</h2>
-      </div>
-      <div style={{display:'flex',gap:8,marginBottom:28,zIndex:1,flexWrap:'wrap',justifyContent:'center'}}>
-        {STEPS.map((s,i)=>(
-          <div key={s.id} style={{padding:'6px 14px',borderRadius:99,background:i<idx?'rgba(16,185,129,0.15)':i===idx?'rgba(59,130,246,0.15)':'rgba(255,255,255,0.04)',border:`1px solid ${i<idx?'rgba(16,185,129,0.4)':i===idx?'rgba(59,130,246,0.4)':'rgba(255,255,255,0.08)'}`,color:i<idx?'var(--aegis-green)':i===idx?'var(--aegis-blue)':'var(--text-3)',fontSize:'0.7rem',fontWeight:700}}>
-            {i<idx?'✓':s.icon} {s.label}
-          </div>
-        ))}
-      </div>
-      {!done?(
-        <div style={{width:'100%',maxWidth:520,zIndex:1,display:'flex',flexDirection:'column',gap:14}}>
-          <div style={{width:'100%',background:'var(--card-bg)',border:'1px solid var(--border-1)',borderRadius:'var(--r-xl)',padding:'28px 24px'}}>
-            {idx===0&&<StepIDUpload    onComplete={next}/>}
-            {idx===1&&<StepSelfieMatch onComplete={next}/>}
-            {idx===2&&<StepVoiceEnroll onComplete={next}/>}
-            {idx===3&&<StepDeviceCheck  onComplete={next}/>}
-          </div>
-          <div style={{textAlign:'center'}}>
-            <button
-              onClick={()=>{
-                setRes({
-                  idVerified: false,
-                  idSkipped: true,
-                  selfieVerified: false,
-                  cameraSkipped: true,
-                  voiceEnrolled: false,
-                  deviceClean: true,
-                  virtualCameraDetected: false,
-                  faceMesh: null,
-                });
-                setDone(true);
-                updateIntegrityScore(-15, 'All identity checks bypassed via dev mode');
-              }}
-              style={{
-                background:'rgba(245,158,11,0.10)',
-                border:'1px solid rgba(245,158,11,0.4)',
-                color:'var(--aegis-amber)',
-                padding:'10px 20px',
-                borderRadius:8,
-                fontSize:'0.78rem',
-                cursor:'pointer',
-                fontWeight:700
-              }}
-            >
-              ⚡ Bypass All Identity Checks & Continue →
-            </button>
-          </div>
+    <div className="identity-shell">
+      <canvas ref={bgRef} className="ambient-bg" aria-hidden="true" />
+      <div className="identity-noise" aria-hidden="true" />
+
+      <div style={{
+        display:'flex',flexDirection:'column',alignItems:'center',
+        minHeight:'calc(100dvh - 68px)',height:'auto',
+        padding:'clamp(20px, 4vh, 40px) 16px',
+        gap:'14px',zIndex:1,
+      }}>
+        <div style={{textAlign:'center',marginBottom:24}}>
+          <div className="section-tag" style={{fontSize:'0.6rem',fontWeight:700,letterSpacing:'3px',textTransform:'uppercase',color:'var(--aegis-blue)',marginBottom:6}}>LAYER 1 — IDENTITY VERIFICATION</div>
+          <h2 className="section-title" style={{fontSize:'1.5rem',fontWeight:900,letterSpacing:'-0.4px',background:'linear-gradient(135deg,#ffffff,#4cc9f0)',WebkitBackgroundClip:'text',WebkitTextFillColor:'transparent'}}>Biometric Identity Registration</h2>
         </div>
-      ):(
-        <div style={{width:'100%',maxWidth:520,background:'var(--card-bg)',border:`1px solid ${passed?'rgba(16,185,129,0.3)':'rgba(245,158,11,0.3)'}`,borderRadius:'var(--r-xl)',padding:'32px 24px',textAlign:'center',zIndex:1}}>
-          <div style={{fontSize:48,marginBottom:16}}>{passed?'✅':'⚠️'}</div>
-          <div style={{fontSize:'1.3rem',fontWeight:900,marginBottom:8,color:passed?'var(--aegis-green)':'var(--aegis-amber)'}}>{passed?'Identity Verified':'Partial Verification'}</div>
-          <div style={{fontSize:'0.8rem',color:'var(--text-2)',marginBottom:24,lineHeight:1.6}}>
-            {passed?'Face mesh registered. Continuous identity verification active throughout the interview.':'Some checks skipped. Proceeding with reduced trust score.'}
-          </div>
-          <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10,marginBottom:24}}>
-            {[
-              {label:'ID Document',val:res.idVerified?'✓ Verified':res.idSkipped?'⚠ Skipped':'—',ok:res.idVerified},
-              {label:'Face Mesh',  val:res.selfieVerified?`✓ ${res.faceMesh?.length||68} pts`:res.cameraSkipped?'⚠ Skipped':'—',ok:res.selfieVerified},
-              {label:'Voiceprint', val:res.voiceEnrolled?'✓ Enrolled':'⚠ Skipped',ok:res.voiceEnrolled},
-              {label:'Device',     val:res.deviceClean?'✓ Clean':res.virtualCameraDetected?'⚠ VCam':'—',ok:res.deviceClean},
-            ].map(r=>(
-              <div key={r.label} style={{padding:'10px 14px',background:'rgba(255,255,255,0.03)',border:'1px solid rgba(255,255,255,0.06)',borderRadius:10,textAlign:'left'}}>
-                <div style={{fontSize:'0.62rem',color:'var(--text-3)',textTransform:'uppercase',letterSpacing:'0.5px',marginBottom:4}}>{r.label}</div>
-                <div style={{fontWeight:700,fontSize:'0.78rem',color:r.ok?'var(--aegis-green)':'var(--aegis-amber)'}}>{r.val}</div>
+
+        <div role="tablist" style={{display:'flex',gap:8,marginBottom:28,zIndex:1,flexWrap:'wrap',justifyContent:'center'}}>
+          {stepsInfo.map((s,i) => (
+            <div key={i} role="tab" aria-selected={i===idx} className="phase-step" style={{
+              padding:'6px 14px',borderRadius:99,
+              background:s.bg, border: `1px solid ${s.border}`,
+              color:s.color, fontSize:'0.7rem', fontWeight:700,
+              transition:'transform 180ms ease, background 180ms ease, border-color 180ms ease',
+            }}>
+              {s.icon} {s.label}
+            </div>
+          ))}
+        </div>
+
+        {!done
+          ? <div style={{width:'100%',maxWidth:520,zIndex:1,display:'flex',flexDirection:'column',gap:14}}>
+              <div className="premium-card" style={{width:'100%',borderRadius:'var(--r-xl)',padding:'28px 24px',borderColor:'var(--glass-border)',boxShadow:'var(--gloss-inner),0 20px 50px rgba(0,0,0,0.4)'}}>
+                {idx===0&&<StepIDUpload    onComplete={next}/>}
+                {idx===1&&<StepSelfieMatch onComplete={next}/>}
+                {idx===2&&<StepVoiceEnroll onComplete={next}/>}
+                {idx===3&&<StepDeviceCheck  onComplete={next}/>}
               </div>
-            ))}
-          </div>
-          <button className="btn-premium success" onClick={()=>setPhase('liveness')} style={{width:'100%',fontSize:'1rem'}}>
-            → Proceed to Liveness Test
-          </button>
-        </div>
-      )}
+              <div style={{textAlign:'center',position:'relative'}}>
+                <button
+                  onClick={()=>{
+                    setRes({
+                      idVerified: false, idSkipped: true,
+                      selfieVerified: false, cameraSkipped: true,
+                      voiceEnrolled: false,
+                      deviceClean: true,
+                      virtualCameraDetected: false, faceMesh: null,
+                    });
+                    setDone(true);
+                    // Record the bypass as a real forensic risk event (it
+                    // also flows to the backend via the telemetry forwarder).
+                    addRiskEvent({
+                      type: 'IDENTITY_BYPASSED',
+                      severity: 'HIGH',
+                      desc: 'Candidate bypassed all identity checks (ID, selfie, voiceprint) and proceeded unverified.',
+                    });
+                    updateIntegrityScore(-15, 'All identity checks bypassed via dev mode');
+                  }}
+                  className="glossy-alert glossy-alert-amber"
+                  style={{
+                    background:'rgba(245,158,11,0.10)',
+                    border:'1px solid rgba(245,158,11,0.4)',
+                    color:'var(--aegis-amber)',
+                    padding:'10px 20px', borderRadius:8,
+                    fontSize:'0.78rem', cursor:'pointer', fontWeight:700,
+                  }}
+                >
+                  ⚡ Bypass All Identity Checks & Continue →
+                </button>
+              </div>
+            </div>
+          : <div className="premium-card" style={{
+              width:'100%',maxWidth:520,
+              background:'linear-gradient(145deg, rgba(19, 30, 50, 0.94), rgba(9, 15, 27, 0.96))',
+              border:`1px solid ${passed?'rgba(16,185,129,0.3)':'rgba(245,158,11,0.3)'}`,
+              borderRadius:'var(--r-xl)',padding:'32px 24px',
+              textAlign:'center',zIndex:1,
+              boxShadow:'var(--gloss-inner),0 28px 80px rgba(0,0,0,0.48)',
+            }}>
+              <div style={{fontSize:48,marginBottom:16}}>{passed?'✅':'⚠️'}</div>
+              <div className="section-title" style={{fontSize:'1.3rem',fontWeight:900,marginBottom:8,color:passed?'var(--aegis-green)':'var(--aegis-amber)'}}>{passed?'Identity Verified':'Partial Verification'}</div>
+              <div className="section-sub" style={{fontSize:'0.8rem',color:'var(--text-2)',marginBottom:24,lineHeight:1.6}}>
+                {passed?'Face mesh registered. Continuous identity verification active throughout the interview.':'Some checks skipped. Proceeding with reduced trust score.'}
+              </div>
+              <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:10,marginBottom:24}}>
+                {[
+                  {label:'ID Document',val:res.idVerified?'✓ Verified':res.idSkipped?'⚠ Skipped':'—',ok:res.idVerified},
+                  {label:'Face Mesh',  val:res.selfieVerified?`✓ ${res.faceMesh?.length||68} pts`:res.cameraSkipped?'⚠ Skipped':'—',ok:res.selfieVerified},
+                  {label:'Voiceprint', val:res.voiceEnrolled?'✓ Enrolled':'⚠ Skipped',ok:res.voiceEnrolled},
+                  {label:'Device',     val:res.deviceClean?'✓ Clean':res.virtualCameraDetected?'⚠ VCam':'—',ok:res.deviceClean},
+                ].map(r=>(
+                  <div key={r.label} style={{
+                    padding:'10px 14px',
+                    background:'rgba(255,255,255,0.03)',
+                    border:'1px solid rgba(255,255,255,0.06)',
+                    borderRadius:10,
+                    textAlign:'left',
+                    transition:'transform 180ms ease, border-color 180ms ease',
+                  }}>
+                    {r.ok && <div className="mini-metric badge badge-success" style={{background:'rgba(16,185,129,0.15)',border:'1px solid rgba(16,185,129,0.3)'}}>
+                      <span>✓ {r.label}</span>
+                    </div>}
+                    <div style={{fontSize:'0.62rem',color:'var(--text-3)',textTransform:'uppercase',letterSpacing:'0.5px',marginBottom:4}}>{r.label}</div>
+                    <div style={{fontWeight:700,fontSize:'0.78rem',color:r.ok?'var(--aegis-green)':'var(--aegis-amber)'}}>{r.val}</div>
+                  </div>
+                ))}
+              </div>
+              <button className="btn-premium success" onClick={()=>setPhase('liveness')} style={{width:'100%',fontSize:'1.2rem',padding:'18px 24px'}}>
+                → Proceed to Liveness Test
+              </button>
+            </div>
+        }
+      </div>
     </div>
   );
 }
-

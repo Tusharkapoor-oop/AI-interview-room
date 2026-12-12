@@ -13,7 +13,7 @@ import hashlib
 import json
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 log = logging.getLogger("aegis.code_review_agent")
 
@@ -40,7 +40,7 @@ class CodeReviewResult:
     feedback:      str
     cheating_flag: bool = False
     cheating_note: str  = ""
-    timestamp:     str  = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    timestamp:     str  = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
     def to_dict(self) -> dict:
         return {
@@ -120,7 +120,7 @@ Be honest — do not be overly generous. Assess: correctness, edge cases, comple
                     temperature=0.2,
                     response_format={"type": "json_object"},
                 )
-                raw_content = resp.choices[0].message.content.strip()
+                raw_content = (resp.choices[0].message.content or "").strip()
                 if raw_content.startswith("```"):
                     # Strip markdown code fences (e.g. ```json ... ```)
                     lines = raw_content.splitlines()
@@ -146,16 +146,17 @@ Be honest — do not be overly generous. Assess: correctness, edge cases, comple
             except Exception as e:
                 log.warning("[CodeReviewAgent] AI review failed: %s", e)
 
-        # Offline fallback
+        # Offline fallback — explicitly NOT a pass. A failed AI review must
+        # not fabricate a passing score (75) for unreviewed code.
         return CodeReviewResult(
             session_id    = self.session_id,
             language      = language,
             code          = code,
-            score         = 75,
-            complexity    = "O(n)",
-            correctness   = "PARTIAL",
-            quality       = "GOOD",
-            feedback      = "Code review unavailable offline. Structure looks reasonable.",
+            score         = 0,
+            complexity    = "Unknown",
+            correctness   = "UNKNOWN",
+            quality       = "UNKNOWN",
+            feedback      = "Code review unavailable (AI error or offline). Score withheld pending manual review.",
             cheating_flag = is_plagiarised,
             cheating_note = cheat_note,
         )

@@ -142,13 +142,16 @@ function RadarChart({ scores, animated }) {
 
 function DeepBiometricForensics() {
   const { gazeEntropy } = useAegisStore();
-  const metrics = gazeEntropy || {
-    entropy: 0.88,
-    acf1: 0.04,
-    scanRatio: 0.11,
-    ensembleScore: 0.15,
-    kalmanFiltered: true
-  };
+  if (!gazeEntropy) {
+    return (
+      <div style={{ padding: '16px', background: 'rgba(15,23,42,0.6)', borderRadius: 12, border: '1px solid var(--border)', color: '#fff' }}>
+        <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--text-2)' }}>
+          Biometric forensics data unavailable — no gaze telemetry was recorded for this session.
+        </p>
+      </div>
+    );
+  }
+  const metrics = gazeEntropy;
 
   return (
     <div style={{ padding: '16px', background: 'rgba(15,23,42,0.6)', borderRadius: 12, border: '1px solid var(--border)', color: '#fff' }}>

@@ -1,10 +1,9 @@
-# ruff: noqa: E402
+import logging
 import os
 import secrets
-import logging
 import threading
-from datetime import datetime, timedelta, timezone
-from typing import Optional
+from datetime import UTC, datetime, timedelta
+
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -85,13 +84,13 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     return pwd_context.verify(plain_password, hashed_password)
 
 
-def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
+def create_access_token(data: dict, expires_delta: timedelta | None = None) -> str:
     to_encode = data.copy()
-    expire = datetime.now(timezone.utc) + (expires_delta or timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES))
+    expire = datetime.now(UTC) + (expires_delta or timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES))
     to_encode.update({
         "exp": expire,
         "type": "access",
-        "iat": datetime.now(timezone.utc),
+        "iat": datetime.now(UTC),
         "jti": secrets.token_hex(16),
     })
     return jwt.encode(to_encode, SIGNING_KEY, algorithm=ALGORITHM)
@@ -99,11 +98,11 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
 
 def create_refresh_token(data: dict) -> str:
     to_encode = data.copy()
-    expire = datetime.now(timezone.utc) + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
+    expire = datetime.now(UTC) + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
     to_encode.update({
         "exp": expire,
         "type": "refresh",
-        "iat": datetime.now(timezone.utc),
+        "iat": datetime.now(UTC),
         "jti": secrets.token_hex(16),
     })
     return jwt.encode(to_encode, SIGNING_KEY, algorithm=ALGORITHM)
@@ -121,41 +120,80 @@ def decode_token(token: str) -> dict:
 
 
 async def get_current_user_from_ws(websocket: WebSocket) -> dict:
+    """Authenticate a WebSocket upgrade and return the token payload.
+
+    Raises HTTPException on any authentication failure. This helper never
+    closes the socket itself: every endpoint already closes with code 4003
+    in its ``except HTTPException`` handler, and a second close raises
+    ``WebSocketDisconnected`` ("Cannot call send once a close message has
+    been sent") and leaks a server-side traceback.
+    """
     if os.getenv("SKIP_AUTH", "0") == "1":
         return {"sub": "dev-candidate", "role": "ADMIN", "type": "access"}
     # Try Authorization header first (for non-browser clients)
     auth_header = websocket.headers.get("authorization", "")
     token = auth_header.replace("Bearer ", "").strip()
 
-    # Fallback: Check Sec-WebSocket-Protocol for browser clients
-    # Format: "Bearer <token>" or just "<token>"
+    # Fallback: Check Sec-WebSocket-Protocol for browser clients.
+    # Browsers only allow arbitrary values here in the "protocol" list, so
+    # the request carries ONLY the bare token. Starlette splits a
+    # comma-joined Sec-WebSocket-Protocol header into scope.subprotocols,
+    # so the token may appear at any position of that list. Prefer a
+    # JWT-shaped candidate (three base64url segments); a client may offer
+    # other protocol names alongside the token.
     if not token:
-        proto = websocket.headers.get("sec-websocket-protocol", "")
-        if proto.startswith("Bearer "):
-            token = proto[7:].strip()
-        elif proto and not proto.startswith("http") and not proto.startswith("ws"):
-            # Assume it's a bare token if not a standard protocol
-            token = proto.strip()
+        candidates = [p.strip() for p in (websocket.scope.get("subprotocols") or []) if p.strip()]
+        bearer = next((p for p in candidates if p.startswith("Bearer ")), None)
+        if bearer:
+            token = bearer[7:].strip()
+        else:
+            jwt_shaped = next(
+                (p for p in candidates if p.count(".") == 2 and not p.startswith(("http", "ws"))),
+                None,
+            )
+            token = jwt_shaped or next(
+                (p for p in candidates if not p.startswith(("http", "ws"))), ""
+            )
 
     if not token:
-        await websocket.close(code=4001, reason="Missing authentication token")
         raise HTTPException(status_code=401, detail="Missing authentication token")
-    try:
-        payload = decode_token(token)
-        if payload.get("type") != "access":
-            await websocket.close(code=4001, reason="Invalid token type")
-            raise HTTPException(status_code=401, detail="Invalid token type")
-        return payload
-    except HTTPException:
-        await websocket.close(code=4001, reason="Invalid or expired token")
-        raise
+    payload = decode_token(token)
+    if payload.get("type") != "access":
+        raise HTTPException(status_code=401, detail="Invalid token type")
+    return payload
+
+
+def selected_websocket_subprotocol(websocket: WebSocket) -> str | None:
+    """Return the client-offered subprotocol to echo in the accept response.
+
+    Browsers reject the opening handshake when the client offered
+    subprotocol(s) but the server selects none (WHATWG WebSocket spec).
+    The browser client sends the JWT as its only subprotocol token, so the
+    server echoes exactly that token back. Prefer a Bearer-prefixed or
+    JWT-shaped offered value (the authenticated credential); otherwise fall
+    back to the first offered value. Only a value the client actually
+    offered is ever returned — nothing is reflected from raw headers alone.
+    """
+    offered = [p.strip() for p in (websocket.scope.get("subprotocols") or []) if p.strip()]
+    if not offered:
+        return None
+    for value in offered:
+        if value.startswith("Bearer ") or value.count(".") == 2:
+            return value
+    return offered[0]
 
 
 def validate_origin(websocket: WebSocket, allowed_origins: list[str]) -> None:
     if os.getenv("SKIP_AUTH", "0") == "1":
         return
     origin = (websocket.headers.get("origin", "") or "").lower().rstrip("/")
-    if not allowed_origins or "*" in allowed_origins:
+    if "*" in allowed_origins:
+        return
+    if not allowed_origins:
+        # Fail closed for browser clients (which always send Origin);
+        # non-browser clients without an Origin header are unaffected.
+        if origin:
+            raise HTTPException(status_code=403, detail="Origin not allowed")
         return
     normalized_allowed = [o.lower().rstrip("/") for o in allowed_origins]
     if origin not in normalized_allowed:

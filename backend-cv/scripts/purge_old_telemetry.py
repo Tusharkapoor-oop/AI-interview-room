@@ -15,7 +15,7 @@ import argparse
 import logging
 import os
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 # Ensure we can import from backend-cv root
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -30,7 +30,7 @@ RETENTION_DAYS = int(os.getenv("TELEMETRY_RETENTION_DAYS", "90"))
 
 def purge_telemetry(apply: bool = False) -> int:
     """Delete telemetry older than RETENTION_DAYS. Returns count of rows affected."""
-    cutoff = datetime.now(timezone.utc) - timedelta(days=RETENTION_DAYS)
+    cutoff = datetime.now(UTC) - timedelta(days=RETENTION_DAYS)
     log.info("Purging TelemetryEvent rows older than %s (retention=%d days)", cutoff.isoformat(), RETENTION_DAYS)
 
     db = SessionLocal()

@@ -177,7 +177,7 @@ function computeKdeDensity(points, fx, fy, bandwidth = 0.12) {
 }
 
 export function useGazeEntropy() {
-  const { phase, telemetry, addRiskEvent, updateIntegrityScore, showToast, voiceActive } = useAegisStore();
+  const { phase, telemetry, addRiskEvent, updateIntegrityScore, showToast, voiceActive, setGazeEntropy } = useAegisStore();
 
   // State refs
   const samplesRef        = useRef([]);  // {x, y, ts} rolling window
@@ -252,8 +252,8 @@ export function useGazeEntropy() {
     const t = telemetryRef.current;
     if (!t) return;
 
-    const raw_h = t.gaze_h ?? 0;
-    const raw_v = t.gaze_v ?? 0;
+    const raw_h = t.gaze_h ?? t.eye_gaze?.h ?? 0;
+    const raw_v = t.gaze_v ?? t.eye_gaze?.v ?? 0;
     const now   = Date.now();
 
     // ── Kalman-filtered gaze ──────────────────────────────────────
@@ -274,7 +274,7 @@ export function useGazeEntropy() {
     if (phase !== 'interview') return;
 
     // Speech VAD-based Contextual Suppression Check (Problem 2, Step 4)
-    const isSpeaking = voiceActive || t.speaking === true;
+    const isSpeaking = voiceActive || t.speaking === true || t.candidate_speaking === true;
 
     // ── 1. Gaze deviation angle (paper formula) ──────────────────
     const deg = deviationDeg(fx, fy);
@@ -439,8 +439,9 @@ export function useGazeEntropy() {
       showToast('👁 Gaze reading pattern detected — overlay tool suspected.', 'error', 8000);
     }
 
-    // Expose live metrics
-    window.__aegisGazeEntropy = {
+    // Expose live metrics to the store (ScoreReport reads gazeEntropy);
+    // keep the window global as a debug mirror only.
+    const liveMetrics = {
       entropy: parseFloat(entropy.toFixed(3)),
       acf1: parseFloat(acf1.toFixed(3)),
       scanRatio,
@@ -451,7 +452,9 @@ export function useGazeEntropy() {
       whitespaceKde: whitespaceSamples.current.length > 0 ? parseFloat(computeKdeDensity(whitespaceSamples.current, fx, fy).toFixed(2)) : 0,
       kalmanFiltered: true,
     };
-  }, [phase, flagOnce, addRiskEvent, updateIntegrityScore, showToast, getUIVoidFraction, voiceActive]);
+    setGazeEntropy(liveMetrics);
+    window.__aegisGazeEntropy = liveMetrics;
+  }, [phase, flagOnce, addRiskEvent, updateIntegrityScore, showToast, getUIVoidFraction, voiceActive, setGazeEntropy]);
 
   useEffect(() => {
     if (phase !== 'calibration' && phase !== 'interview') return;

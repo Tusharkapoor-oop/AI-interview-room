@@ -13,22 +13,22 @@ export default function AegisToast() {
     if (!toast) return;
     const t = setTimeout(clearToast, toast.duration || 6000);
     return () => clearTimeout(t);
-  }, [toast]);
+  }, [toast, clearToast]);
 
   if (!toast) return null;
 
   return (
     <div
-      className={`aegis-toast ${toast.type}`}
+      className={`glossy-toast ${toast.type}`}
       role="alert"
       aria-live="assertive"
     >
       <span aria-hidden="true">
         {toast.type === 'error' ? '🚨' : toast.type === 'warn' ? '⚠️' : 'ℹ️'}
       </span>
-      <span>{toast.msg}</span>
+      <span className="glossy-toast-msg">{toast.msg}</span>
       <div
-        className="toast-drain"
+        className="glossy-toast-drain"
         style={{ animationDuration: `${toast.duration || 6000}ms` }}
         onAnimationEnd={clearToast}
       />

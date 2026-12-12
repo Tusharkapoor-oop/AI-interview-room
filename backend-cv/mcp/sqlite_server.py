@@ -13,6 +13,7 @@ Uses locked SQL queries (hard edges) for compliance-sensitive data.
 """
 import logging
 import re
+
 from .client import MCPServer, MCPTool
 
 log = logging.getLogger("aegis.mcp.sqlite")
@@ -30,7 +31,7 @@ def _build_sqlite_server(db_session_factory) -> MCPServer:
         """Retrieve past interview sessions for a candidate by email."""
         db = db_session_factory()
         try:
-            from database import InterviewSession, Candidate
+            from database import Candidate, InterviewSession
             candidate = db.query(Candidate).filter_by(email=candidate_email).first()
             if not candidate:
                 return []
@@ -99,7 +100,7 @@ def _build_sqlite_server(db_session_factory) -> MCPServer:
     async def get_integrity_score(session_id: str, caller_role: str = "CANDIDATE") -> dict:
         """Get the aggregated integrity score for a session. Requires authorization."""
         # H-7: Validate session_id format
-        if not re.match(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', session_id, re.I):
+        if not re.match(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', session_id, re.IGNORECASE):
             return {"error": "Invalid session_id format"}
         # H-7: Only RECRUITER and ADMIN can access integrity scores
         if caller_role not in ("RECRUITER", "ADMIN"):

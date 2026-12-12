@@ -613,18 +613,23 @@ const CAT_LABELS = {
   MISC: '❓ Misc',
 };
 
+const TICK_INTERVAL_MS = 1000;
+
+function useLiveTick(intervalMs = TICK_INTERVAL_MS) {
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setTick(n => n + 1), intervalMs);
+    return () => clearInterval(t);
+  }, [intervalMs]);
+  return tick;
+}
+
 export default function SecurityDashboard() {
   const [tab, setTab] = useState('eye');
   const [catFilter, setCatFilter] = useState('ALL');
   const [sevFilter, setSevFilter] = useState('ALL');
   const [search, setSearch] = useState('');
-  const [tick, setTick] = useState(0);
-
-  // Pulse animation for live indicator
-  useEffect(() => {
-    const t = setInterval(() => setTick(n => n + 1), 1000);
-    return () => clearInterval(t);
-  }, []);
+  const tick = useLiveTick();
 
   const filteredExts = EXTENSION_THREAT_CATALOG.filter(t => {
     const okCat = catFilter === 'ALL' || t.cat === catFilter;
@@ -635,8 +640,7 @@ export default function SecurityDashboard() {
 
   const critCount = EXTENSION_THREAT_CATALOG.filter(t => t.severity === 'CRITICAL').length;
   return (
-    <div style={{
-      minHeight: '100vh',
+    <div className="sd-shell" style={{
       background: 'linear-gradient(135deg, #04060f 0%, #080c18 50%, #04060f 100%)',
       color: '#fff',
       fontFamily: '"Inter", "Outfit", system-ui, sans-serif',

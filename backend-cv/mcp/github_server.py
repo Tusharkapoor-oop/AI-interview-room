@@ -20,7 +20,9 @@ Architecture:
 import asyncio
 import json
 import logging
+
 import httpx
+
 from .client import MCPServer, MCPTool
 
 log = logging.getLogger("aegis.mcp.github")

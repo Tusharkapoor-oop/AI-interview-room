@@ -1,0 +1,19 @@
+# Ruff config — AEGIS backend
+# Fail-closed proctoring agents intentionally catch broad Exception at
+# system boundaries (camera/WS/model failures must never crash the room,
+# but must fail closed). BLE001 is therefore waived only in agent glue,
+# storage/memory/mcp clients, and main.py request handlers.
+line-length = 120
+target-version = "py311"
+
+[lint.per-file-ignores]
+"agents/*.py" = ["BLE001", "S110"]
+"main.py" = ["BLE001", "S110", "B008"]
+"mcp/*.py" = ["BLE001"]
+"memory/*.py" = ["BLE001"]
+"cache.py" = ["BLE001"]
+"event_batcher.py" = ["BLE001"]
+"storage.py" = ["BLE001"]
+
+[lint]
+ignore = ["TRY203"]

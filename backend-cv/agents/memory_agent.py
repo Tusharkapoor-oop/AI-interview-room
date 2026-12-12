@@ -21,6 +21,17 @@ log = logging.getLogger("aegis.memory_agent")
 
 PROCEDURES_PATH = Path(__file__).parent.parent / "memory" / "procedures.json"
 
+_FALLBACK_VECTOR_STORE = None
+
+
+def _fallback_vector_store():
+    """Process-wide singleton fallback when no store is injected."""
+    global _FALLBACK_VECTOR_STORE
+    if _FALLBACK_VECTOR_STORE is None:
+        from memory.vector_store import VectorStore
+        _FALLBACK_VECTOR_STORE = VectorStore()
+    return _FALLBACK_VECTOR_STORE
+
 
 @dataclass
 class MemoryContext:
@@ -49,11 +60,12 @@ class MemoryAgent:
     Hub calls retrieve() at start and write_episode() at end.
     """
 
-    def __init__(self, session_id: str, candidate_id: str = None, db_session=None, ai_client=None):
+    def __init__(self, session_id: str, candidate_id: str | None = None, db_session=None, ai_client=None, vector_store=None):
         self.session_id   = session_id
         self.candidate_id = candidate_id
         self.db_session   = db_session
         self.ai_client    = ai_client
+        self._vector_store = vector_store
         self._procedures  = self._load_procedures()
         log.info("[MemoryAgent] Initialized — candidate=%s", candidate_id)
 
@@ -65,6 +77,20 @@ class MemoryAgent:
         except FileNotFoundError:
             log.warning("[MemoryAgent] procedures.json not found — using empty strategies")
             return {}
+        except (OSError, json.JSONDecodeError) as e:
+            # A corrupt procedures file must not crash hub construction
+            # (this runs before the WS try-block in ws_interview).
+            log.warning("[MemoryAgent] procedures.json unreadable (%s) — using empty strategies", e)
+            return {}
+
+    def _get_vector_store(self):
+        """Shared Tier-3 store: injected by the hub (process singleton), else
+        a lazily-built module-level fallback — never a fresh VectorStore()
+        per call (that reloaded the FAISS model/index and lost new entries)."""
+        if self._vector_store is not None:
+            return self._vector_store
+        self._vector_store = _fallback_vector_store()
+        return self._vector_store
 
     def _load_episodic(self) -> list[str]:
         """
@@ -94,11 +120,8 @@ class MemoryAgent:
         Here: stub returning empty (FAISS optional dependency).
         """
         try:
-            from memory.vector_store import VectorStore
-            vs = VectorStore()
-            return vs.search(query, top_k=top_k)
-        except ImportError:
-            return []
+            vs = self._get_vector_store()
+            return vs.search(query, top_k=top_k) if vs else []
         except Exception as e:
             log.warning("[MemoryAgent] Vector search error: %s", e)
             return []
@@ -154,7 +177,13 @@ class MemoryAgent:
                 max_tokens=200,
                 temperature=0.3,
             )
-            summary = resp.choices[0].message.content
+            summary = (resp.choices[0].message.content or "").strip()
+            if not summary:
+                # Empty/refused completion: EpisodicMemory.summary_text is
+                # NOT NULL — skip the write instead of losing the episode to
+                # an IntegrityError.
+                log.warning("[MemoryAgent] Empty episode summary — skipping episodic write")
+                return
 
             # Persist to DB (Tier 2)
             if self.db_session and self.candidate_id:
@@ -171,11 +200,11 @@ class MemoryAgent:
 
             # Index in vector store (Tier 3)
             try:
-                from memory.vector_store import VectorStore
-                vs = VectorStore()
-                vs.add(summary, metadata={"session_id": self.session_id})
-            except ImportError:
-                pass
+                vs = self._get_vector_store()
+                if vs:
+                    vs.add(summary, metadata={"session_id": self.session_id})
+            except Exception as e:
+                log.warning("[MemoryAgent] Vector index error: %s", e)
 
-        except Exception as e:
-            log.error("[MemoryAgent] Episode write failed: %s", e, exc_info=True)
+        except Exception:
+            log.exception("[MemoryAgent] Episode write failed")

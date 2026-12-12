@@ -2,7 +2,8 @@
 import asyncio
 import logging
 from collections import deque
-from typing import Any, Callable, Optional
+from collections.abc import Callable
+from typing import Any
 
 log = logging.getLogger("aegis.event_batcher")
 
@@ -20,7 +21,7 @@ class EventBatcher:
         self.flush_interval = flush_interval
         self.batch_size = batch_size
         self.db_session_factory = db_session_factory
-        self._task: Optional[asyncio.Task] = None
+        self._task: asyncio.Task | None = None
         self._stopped = False
         self._retry_queue: deque = deque()
 
@@ -37,9 +38,16 @@ class EventBatcher:
                 await self._task
             except asyncio.CancelledError:
                 pass
-        if self.queue:
+        # Drain in batches: a single _flush() only writes batch_size items
+        # and leaves the remainder queued (orphaned on shutdown).
+        while self.queue or self._retry_queue:
+            before = len(self.queue) + len(self._retry_queue)
             await self._flush()
-        log.info("EventBatcher stopped, %d remaining events flushed", len(self.queue))
+            if len(self.queue) + len(self._retry_queue) >= before:
+                # No progress (persistent DB failure after retries) — stop
+                # rather than spin forever; remaining events are logged below.
+                break
+        log.info("EventBatcher stopped, %d remaining events", len(self.queue) + len(self._retry_queue))
 
     async def add(self, obj: Any):
         self.queue.append(obj)

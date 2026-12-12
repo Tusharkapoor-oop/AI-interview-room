@@ -8,10 +8,10 @@ Implements paper §5, §6 & specification Module 9 & Section 4:
   - Enforces [ZERO-COMPROMISE-3]: Strict requirement of N >= 3 concurrent channel anomalies within a 10s window.
 """
 
-import math
 import logging
+import math
 from dataclasses import dataclass
-from typing import List, Dict, Tuple, Optional
+
 import numpy as np
 
 log = logging.getLogger("aegis.fusion_engine")
@@ -23,9 +23,9 @@ log = logging.getLogger("aegis.fusion_engine")
 class KinematicFrame:
     """Frame of skeletal and hand landmarks."""
     timestamp: float
-    pose_landmarks: Dict[int, Tuple[float, float, float]]  # BlazePose 33 keypoints (0-32)
-    left_hand_wrist: Optional[Tuple[float, float, float]]  # (x, y, z) normalized 0-1
-    right_hand_wrist: Optional[Tuple[float, float, float]] # (x, y, z) normalized 0-1
+    pose_landmarks: dict[int, tuple[float, float, float]]  # BlazePose 33 keypoints (0-32)
+    left_hand_wrist: tuple[float, float, float] | None  # (x, y, z) normalized 0-1
+    right_hand_wrist: tuple[float, float, float] | None # (x, y, z) normalized 0-1
     head_pitch_deg: float
     num_detected_poses: int = 1
 
@@ -47,7 +47,7 @@ class FusionDecision:
     integrity_score_100: float      # 0 to 100 (100 = perfect integrity)
     active_channel_count: int       # N (number of concurrent anomalous channels in 10s window)
     action_level: str               # SILENT_LOG | LOW_LOG | MEDIUM_FLAG | HIGH_FLAG_REVIEW | CRITICAL_PAUSE
-    triggered_channels: List[str]
+    triggered_channels: list[str]
     description: str
 
 
@@ -78,9 +78,9 @@ class KinematicGestureEngine:
         self.multiperson_counter: int = 0
 
         # Trajectory history for curvature analysis: list of (x, y)
-        self.wrist_trajectory: List[Tuple[float, float]] = []
+        self.wrist_trajectory: list[tuple[float, float]] = []
 
-    def _compute_bezier_residual(self, points: List[Tuple[float, float]]) -> float:
+    def _compute_bezier_residual(self, points: list[tuple[float, float]]) -> float:
         """Computes residual curvature against linear fit to distinguish smooth natural movement from robotic/linear."""
         if len(points) < 5:
             return 1.0
@@ -211,27 +211,30 @@ class FiveChannelFusionEngine:
         }
 
         # History queue of packets received over the last 10 seconds
-        self.packet_queue: List[ChannelPacket] = []
+        self.packet_queue: list[ChannelPacket] = []
 
     def process_packet(self, packet: ChannelPacket) -> FusionDecision:
         self.packet_queue.append(packet)
         self.packet_queue = [p for p in self.packet_queue if packet.timestamp - p.timestamp <= self.window_sec]
 
         # Determine latest anomaly score per channel in current window
-        latest_scores: Dict[str, float] = {ch: 0.0 for ch in self.weights.keys()}
+        latest_scores: dict[str, float] = {ch: 0.0 for ch in self.weights}
         triggered_channels: set = set()
-        details_list: List[str] = []
+        details_list: list[str] = []
 
         for p in self.packet_queue:
-            if p.anomaly_score > latest_scores[p.channel_id]:
-                latest_scores[p.channel_id] = p.anomaly_score
+            # Unknown channels (e.g. WHITESPACE from fusion.py's 6th channel)
+            # must not crash fusion — ignore packets with no configured weight.
+            if p.channel_id not in latest_scores:
+                continue
+            latest_scores[p.channel_id] = max(latest_scores[p.channel_id], p.anomaly_score)
             if p.is_triggered:
                 triggered_channels.add(p.channel_id)
                 if p.details and p.details not in details_list:
                     details_list.append(f"[{p.channel_id}] {p.details}")
 
         # Compute weighted integrity score
-        weighted_penalty = sum(self.weights[ch] * latest_scores[ch] for ch in self.weights.keys())
+        weighted_penalty = sum(self.weights[ch] * latest_scores[ch] for ch in self.weights)
         integrity_score = max(0.0, min(100.0, (1.0 - weighted_penalty) * 100.0))
 
         # Count N (concurrent triggered channels in 10s window)
@@ -256,7 +259,7 @@ class FiveChannelFusionEngine:
             integrity_score_100=float(integrity_score),
             active_channel_count=N,
             action_level=action,
-            triggered_channels=sorted(list(triggered_channels)),
+            triggered_channels=sorted(triggered_channels),
             description=desc
         )
 

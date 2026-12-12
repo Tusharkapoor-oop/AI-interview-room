@@ -11,21 +11,20 @@ Changes from v3.0:
   - OpenTelemetry + Prometheus monitoring
   - Secret validation on startup (fail-fast)
 """
-# ruff: noqa: E402
 import asyncio
 import base64
+import concurrent.futures
 import json
 import logging
 import os
 import re
-import concurrent.futures
 import threading
 import time
 import typing
 import uuid
 from collections import defaultdict
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import cv2
 import mediapipe as mp
@@ -34,40 +33,82 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from fastapi import FastAPI, Header, Request, WebSocket, WebSocketDisconnect, Depends, HTTPException
-from pydantic import BaseModel, Field, field_validator
+from fastapi import (
+    Depends,
+    FastAPI,
+    Header,
+    HTTPException,
+    Request,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.security import HTTPBearer
+from fastapi.security.http import HTTPAuthorizationCredentials
 from openai import AsyncOpenAI
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import update as sa_update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from database import SessionLocal, InterviewSession, AgentArtifact, TelemetryEvent, User, Candidate, SessionInvitation
 from agents import AegisHub
-from agents.hub import _detect_injection
-from agents.utils import compute_integrity_score
 from agents.cv_agent import CVAgent, RiskEvent
-from mcp.client import MCPClient
-from mcp.sqlite_server import _build_sqlite_server
-from mcp.github_server import _build_github_server
-from memory.manager import MemoryManager
-from agents.forensic_engine import KSTestBaselineEngine, WhitespaceFixationDetector, KinematicGazeLivenessEngine, ForensicObservation
+from agents.forensic_engine import (
+    ForensicObservation,
+    KinematicGazeLivenessEngine,
+    KSTestBaselineEngine,
+    WhitespaceFixationDetector,
+)
+from agents.fusion_engine import ChannelPacket, FiveChannelFusionEngine
+from agents.hub import _detect_injection
 from agents.protocol_engine import Protocol12LayerEngine
-from agents.fusion_engine import FiveChannelFusionEngine, ChannelPacket
-from utils.frame_skipper import FrameSkipper
+from agents.utils import compute_integrity_score
 from auth import (
-    create_access_token, create_refresh_token, decode_token,
-    hash_password, verify_password, get_current_user_from_ws, validate_origin,
-    mark_refresh_token_used,
     ACCESS_TOKEN_EXPIRE_MINUTES,
+    create_access_token,
+    create_refresh_token,
+    decode_token,
+    get_current_user_from_ws,
+    hash_password,
+    mark_refresh_token_used,
+    selected_websocket_subprotocol,
+    validate_origin,
+    verify_password,
+)
+from database import (
+    AgentArtifact,
+    Candidate,
+    InterviewSession,
+    SessionInvitation,
+    SessionLocal,
+    TelemetryEvent,
+    User,
+)
+from event_batcher import EventBatcher
+from mcp.client import MCPClient
+from mcp.github_server import _build_github_server
+from mcp.sqlite_server import _build_sqlite_server
+from memory.manager import MemoryManager
+from monitoring import (
+    RISK_EVENTS_TOTAL,
+    SESSIONS_ACTIVE,
+    WS_LATENCY,
+    WS_MESSAGES_TOTAL,
+    metrics_endpoint,
+    setup_observability,
+    tracer,
 )
 from ratelimit import IPBasedRateLimiter, TokenBucketRateLimiter
-from event_batcher import EventBatcher
-from schemas import LoginRequest, RefreshRequest, UserCreate, TokenResponse, WS_MESSAGE_MODELS
-from monitoring import (
-    setup_observability, tracer, WS_MESSAGES_TOTAL, WS_LATENCY, SESSIONS_ACTIVE,
-    RISK_EVENTS_TOTAL, metrics_endpoint,
+from schemas import (
+    WS_MESSAGE_MODELS,
+    LoginRequest,
+    RefreshRequest,
+    TokenResponse,
+    UserCreate,
+    WSUserMessage,
 )
+from utils.frame_skipper import FrameSkipper
 
 # ─── Logging ──────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -166,7 +207,25 @@ async def lifespan(app: FastAPI):
     log.info("MCP servers mounted: %s", [t["server"] for t in mcp_client.list_tools()])
     setup_observability(app)
     await event_batcher.start()
-    yield
+
+    async def _prune_loop():
+        while True:
+            await asyncio.sleep(300)
+            _prune_auth_attempts()
+            _prune_lockouts()
+            from auth import _used_refresh_tokens
+            _used_refresh_tokens.cleanup(time.time())
+
+    prune_task = asyncio.create_task(_prune_loop())
+    try:
+        yield
+    finally:
+        prune_task.cancel()
+        try:
+            await prune_task
+        except asyncio.CancelledError:
+            pass
+        prune_task = None
     await event_batcher.stop()
     log.info("Aegis shutting down — closing %d active connections", SESSIONS_ACTIVE._value.get())
     for ws_id, ws in list(active_ws_connections.items()):
@@ -185,29 +244,42 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-security_scheme = HTTPBearer(auto_error=True)
+security_scheme = HTTPBearer(auto_error=False)
 
 
-async def require_auth(token: str = Depends(security_scheme)) -> dict:
+async def require_auth(token: HTTPAuthorizationCredentials | None = Depends(security_scheme)) -> dict:
     """FastAPI dependency — validates JWT."""
     if os.getenv("SKIP_AUTH", "0") == "1":
         return {"sub": "dev-candidate", "role": "ADMIN", "type": "access"}
-    return decode_token(token.credentials)
+    if token is None:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    payload = decode_token(token.credentials)
+    if payload.get("type") != "access":
+        raise HTTPException(status_code=401, detail="Invalid token type")
+    return payload
 
-# Parse allowed origins from env (defaults to allowing all for seamless cloud hosting)
-RAW_ORIGINS = os.getenv("ALLOWED_ORIGINS", "*")
-if RAW_ORIGINS == "*" or not RAW_ORIGINS:
-    log.info("ALLOWED_ORIGINS set to '*' — allowing all origins for seamless hosting")
-    ALLOWED_ORIGINS = ["*"]
-    cors_kwargs = {"allow_origin_regex": ".*"}
+# Parse allowed origins from env. Fail closed: no ALLOWED_ORIGINS means no
+# cross-origin allowance (same-origin / non-browser clients still work).
+# "*" is honored only in development and always with credentials disabled —
+# browsers reject "*" with credentials, and reflecting arbitrary origins
+# with credentials would be unsafe.
+RAW_ORIGINS = os.getenv("ALLOWED_ORIGINS", "")
+if RAW_ORIGINS == "*" or not RAW_ORIGINS.strip():
+    if os.getenv("ENVIRONMENT", "development") == "development":
+        log.info("ALLOWED_ORIGINS unset/'*' in development — allowing all origins (credentials disabled)")
+        ALLOWED_ORIGINS = ["*"]
+        cors_kwargs = {"allow_origin_regex": ".*", "allow_credentials": False}
+    else:
+        log.warning("ALLOWED_ORIGINS unset in production — CORS denied cross-origin (fail-closed)")
+        ALLOWED_ORIGINS = []
+        cors_kwargs = {"allow_origins": [], "allow_credentials": False}
 else:
     ALLOWED_ORIGINS = [o.strip() for o in RAW_ORIGINS.split(",") if o.strip()]
-    cors_kwargs = {"allow_origins": ALLOWED_ORIGINS}
+    cors_kwargs = {"allow_origins": ALLOWED_ORIGINS, "allow_credentials": True}
 
 app.add_middleware(
     CORSMiddleware,
     **cors_kwargs,
-    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -256,6 +328,7 @@ async def enforce_json_content_type(request: Request, call_next):
 import secrets
 from collections import OrderedDict
 
+
 class _CSRFTokenStore:
     def __init__(self, maxlen: int = 10000, ttl: float = 3600.0):
         self._store: dict[str, float] = OrderedDict()
@@ -285,6 +358,7 @@ CSRF_EXEMPT_PATHS = {
     "/api/v1/auth/login",
     "/api/v1/auth/refresh",
     "/api/v1/auth/register",
+    "/api/v1/invitation/join",
 }
 
 @app.get("/api/csrf-token")
@@ -300,6 +374,10 @@ async def csrf_middleware(request: Request, call_next):
     # Skip WebSocket upgrade requests
     if request.headers.get("upgrade", "").lower() == "websocket":
         return await call_next(request)
+    # Bearer-token Authorization headers are not ambient credentials and
+    # are not CSRF-vulnerable; only cookie-authenticated requests need a token.
+    if request.headers.get("authorization", "").lower().startswith("bearer "):
+        return await call_next(request)
     token = request.headers.get("x-csrf-token")
     if not token or not csrf_token_store.validate(token):
         from fastapi.responses import JSONResponse
@@ -308,8 +386,8 @@ async def csrf_middleware(request: Request, call_next):
     return await call_next(request)
 
 # ─── MediaPipe Setup ──────────────────────────────────────────────────────────
-import urllib.request
 import math
+import urllib.request
 
 MODELS_DIR = os.path.join(os.path.dirname(__file__), "models")
 os.makedirs(MODELS_DIR, exist_ok=True)
@@ -320,6 +398,7 @@ FACE_LANDMARKER_URL = "https://storage.googleapis.com/mediapipe-models/face_land
 HAND_LANDMARKER_URL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
 
 import hashlib
+
 
 def _model_hash_path(model_path: str) -> str:
     return model_path + ".sha256"
@@ -365,7 +444,7 @@ try:
         if not _verify_model_hash(path):
             log.error("%s landmarker model hash mismatch — possible tampering", name)
             if os.getenv("FAIL_SECURE", "0") == "1":
-                raise RuntimeError("%s landmarker model hash mismatch with FAIL_SECURE=1" % name)
+                raise RuntimeError(f"{name} landmarker model hash mismatch with FAIL_SECURE=1")
 except Exception as e:
     log.warning("Could not auto-download MediaPipe task models: %s", e)
 
@@ -729,12 +808,17 @@ def _infer_frame(b64_frame: str, pose_smoother: KalmanPoseSmoother, gaze_smoothe
         pupil_diameter_est = round((iris_w / w) * 120.0 * 0.3, 2)
 
     mouth_open = False
+    mouth_dist_norm = 0.0
     if face_detected and lms and len(lms) >= 468:
         upper_lip = lms[13]  # inner upper lip center (MediaPipe 468/478-point face mesh)
         lower_lip = lms[14]  # inner lower lip center (MediaPipe 468/478-point face mesh)
         lip_dist = abs(upper_lip.y - lower_lip.y) * h
         eye_h_px = abs(lms[159].y - lms[145].y) * h if len(lms) >= 468 else h * 0.02
         mouth_open = lip_dist > eye_h_px * 1.5 if eye_h_px > 0 else False
+        # Normalized numeric mouth opening (lip distance / eye height) so the
+        # hub deepfake lip-sync evaluator has real temporal signal instead of
+        # zero-filled placeholders.
+        mouth_dist_norm = round(lip_dist / eye_h_px, 4) if eye_h_px > 0 else 0.0
 
     eye_open = ((ear_left or 0.3) + (ear_right or 0.3)) / 2.0 > 0.2 if face_detected else False
     avg_brightness_val = round(frame_brightness, 4)
@@ -758,10 +842,15 @@ def _infer_frame(b64_frame: str, pose_smoother: KalmanPoseSmoother, gaze_smoothe
         "face_roi_rgb":        tuple(round(v, 1) for v in face_roi_rgb),
         "pupil_diameter_mm":   pupil_diameter_est,
         "candidate_speaking":  mouth_open,
-        "timestamp":           datetime.now(timezone.utc).isoformat(),
+        # Numeric mouth opening for lip-sync/deepfake evaluation (hub channel).
+        # audio_energy is emitted by the audio path (0.0 placeholder here —
+        # the CV socket carries no mic audio); hub treats absent/zero audio
+        # as "insufficient data" rather than a sync failure.
+        "mouth_open_dist":     mouth_dist_norm,
+        "timestamp":           datetime.now(UTC).isoformat(),
     }
 
-UUID_REGEX = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', re.I)
+UUID_REGEX = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', re.IGNORECASE)
 
 def validate_session_id(session_id: typing.Any) -> bool:
     if not isinstance(session_id, str):
@@ -806,7 +895,15 @@ async def ws_cv(websocket: WebSocket):
             if not existing:
                 await websocket.close(code=4004, reason="Invalid session_id")
                 return
-            if user.get("role") != "ADMIN" and existing.candidate_id and existing.candidate_id != user.get("sub"):
+            # sessions.candidate_id now stores a candidates.id FK; a normal
+            # CANDIDATE token's sub is a users.id. Accept either identity (the
+            # linked Candidate profile matched by email, or the raw sub).
+            owns_directly = existing.candidate_id == user.get("sub")
+            owns_by_email = False
+            if not owns_directly and user.get("role") == "CANDIDATE":
+                cand_row = db_check.query(Candidate).filter_by(email=user.get("email") or "").first()
+                owns_by_email = cand_row is not None and existing.candidate_id == cand_row.id
+            if user.get("role") != "ADMIN" and existing.candidate_id and not (owns_directly or owns_by_email):
                 await websocket.close(code=4003, reason="Access denied to this session")
                 return
             session_id = candidate_session_id
@@ -815,7 +912,7 @@ async def ws_cv(websocket: WebSocket):
     finally:
         db_check.close()
 
-    await websocket.accept()
+    await websocket.accept(subprotocol=selected_websocket_subprotocol(websocket))
     active_ws_connections[f"cv:{session_id}"] = websocket
     cv_agent = CVAgent(session_id=session_id)
 
@@ -838,6 +935,7 @@ async def ws_cv(websocket: WebSocket):
             # ── Rate limit per-message ─────────────────────────────────────
             if not await ws_rate_limiter.check_websocket(websocket):
                 await websocket.send_json({"status": "error", "msg": "rate_limited"})
+                await asyncio.sleep(0.5)
                 continue
 
             raw = await websocket.receive_text()
@@ -964,7 +1062,7 @@ async def ws_cv(websocket: WebSocket):
 
                 strikes, auto_submit = protocol_engine_session.evaluate_layer_6_strike_rule()
                 result["v5_protocol_12_layer"] = {
-                    "passed_all_layers": len(protocol_engine_session.violations) == 0,
+                    "passed_all_layers": protocol_engine_session.passed_all_layers(),
                     "total_strikes": strikes,
                     "auto_submit_triggered": auto_submit,
                     "recent_violations": [
@@ -985,25 +1083,38 @@ async def ws_cv(websocket: WebSocket):
                     "description": decision.description,
                 }
 
-                # Forward inference to session hub (if connected)
+                # Forward inference to session hub (if connected). cv_agent.process()
+                # feeds the hub's own CVAgent (gaze heatmap, risk events) so the
+                # persisted trust score / heatmap reflect real CV telemetry.
                 hub = SESSION_HUBS.get(session_id)
                 if hub:
                     try:
-                        hub_security = await hub.ingest_security_features(result)
-                        if hub_security and "error" not in hub_security:
-                            result["v4_security"] = hub_security
-                            if hub_security.get("emotion_analysis"):
-                                result["emotion_analysis"] = hub_security["emotion_analysis"]
-                            if hub_security.get("liveness"):
-                                result["v4_liveness"] = hub_security["liveness"]
-                            if hub_security.get("fusion"):
-                                result["v4_fusion"] = hub_security["fusion"]
-                            if hub_security.get("deepfake"):
-                                result["deepfake_risk"] = hub_security["deepfake"]
-                            if hub_security.get("kinematic"):
-                                result["kinematic_risk"] = hub_security["kinematic"]
+                        hub_event = await hub.ingest_cv(result)
+                        if hub_event:
+                            await event_batcher.add(TelemetryEvent(
+                                session_id=session_id,
+                                event_type=hub_event.event_type,
+                                severity=hub_event.severity,
+                                confidence=hub_event.confidence,
+                                pitch=hub_event.pose.get("pitch"),
+                                yaw=hub_event.pose.get("yaw"),
+                                roll=hub_event.pose.get("roll"),
+                                hands_count=hub_event.hands_count,
+                                description=hub_event.description,
+                            ))
+                            RISK_EVENTS_TOTAL.labels(severity=hub_event.severity).inc()
+                            await broadcast_to_recruiter(session_id, {
+                                "type": "RISK_EVENT",
+                                "event": {
+                                    "event_type": hub_event.event_type,
+                                    "severity": hub_event.severity,
+                                    "description": hub_event.description,
+                                    "ts": hub_event.timestamp,
+                                },
+                                "score": hub.integrity_score,
+                            })
                     except Exception as hub_err:
-                        log.warning("[ws/cv] hub.ingest_security_features failed: %s", hub_err)
+                        log.warning("[ws/cv] hub.ingest_cv failed: %s", hub_err)
 
             if event:
                 db_event = TelemetryEvent(
@@ -1038,8 +1149,8 @@ async def ws_cv(websocket: WebSocket):
 
     except WebSocketDisconnect:
         log.info("[ws/cv] Disconnected — session=%s, events=%d", session_id, cv_agent.total_events)
-    except Exception as e:
-        log.error("[ws/cv] Error: %s", e, exc_info=True)
+    except Exception:
+        log.exception("[ws/cv] Error")
     finally:
         db.close()
         active_ws_connections.pop(f"cv:{session_id}", None)
@@ -1057,7 +1168,7 @@ async def ws_interview(websocket: WebSocket):
         await websocket.close(code=4003, reason="Authentication failed")
         return
 
-    await websocket.accept()
+    await websocket.accept(subprotocol=selected_websocket_subprotocol(websocket))
 
     # ── AI Mode indicator as first message (H-7) ──────────────────
     ai_mode = "gpt-4o" if OPENAI_API_KEY else "offline_mock"
@@ -1068,77 +1179,177 @@ async def ws_interview(websocket: WebSocket):
         await websocket.close(code=4003, reason="Rate limit exceeded")
         return
 
-    session_id   = str(uuid.uuid4())
+    # Client may supply ?session_id= (frontend generates one UUID shared by
+    # /ws/cv and /ws/interview). Honor it when valid so CV telemetry links to
+    # this session; otherwise mint one.
+    raw_session_id = websocket.query_params.get("session_id")
+    if raw_session_id and validate_session_id(raw_session_id):
+        session_id = raw_session_id
+    else:
+        session_id = str(uuid.uuid4())
     active_ws_connections[f"interview:{session_id}"] = websocket
     language     = websocket.query_params.get("lang", "en")
     job_role     = websocket.query_params.get("role", "software_engineer")
     candidate_id = websocket.query_params.get("candidate_id", None)
+    recruiter_id_param = websocket.query_params.get("recruiter_id", None)
 
     db: Session = SessionLocal()
-    try:
-        cand_sub = user.get("sub") if user.get("role") == "CANDIDATE" else candidate_id
-        db_record = InterviewSession(id=session_id, status="IN_PROGRESS", candidate_id=cand_sub)
-        db.add(db_record)
-        db.commit()
-    except Exception:
-        db.close()
-        await websocket.close(code=4004, reason="Failed to create session")
-        return
-    SESSIONS_ACTIVE.inc()
+    db_record = None
+    hub = None
+    session_finalized = False
+    session_counted = False
+    setup_failed = False
 
-    async def hitl_broadcast(payload: dict):
-        payload["session_id"] = session_id
-        await broadcast_to_recruiter(session_id, payload)
-
-    async def candidate_notify(payload: dict):
+    async def _finalize_session():
+        """End the hub session and persist results exactly once, regardless of
+        how the endpoint exits (disconnect, loop error, or setup failure)."""
+        nonlocal session_finalized, session_counted
+        if session_finalized:
+            return
+        session_finalized = True
         try:
-            await websocket.send_json(payload)
+            if hub is not None:
+                risk_summary = await hub.end_session()
+                db.add(AgentArtifact(
+                    session_id=session_id,
+                    agent_name="cv_agent",
+                    artifact_type="RISK_REPORT",
+                    content_json=json.dumps(risk_summary),
+                ))
+            if db_record is not None:
+                db_record.status = "COMPLETED"
+                db_record.end_time = datetime.now(UTC)
+                if hub is not None:
+                    db_record.trust_score = hub.integrity_score
+            db.commit()
         except Exception:
-            pass
+            log.exception("[ws/interview] Finalization failed — session=%s", session_id)
+            db.rollback()
+        SESSION_HUBS.pop(session_id, None)
+        db.close()
+        active_ws_connections.pop(f"interview:{session_id}", None)
+        if session_counted:
+            session_counted = False
+            SESSIONS_ACTIVE.dec()
 
-    hub = AegisHub(
-        session_id=session_id,
-        candidate_id=candidate_id,
-        language=language,
-        job_role=job_role,
-        ai_client=ai_client,
-        db_session=db,
-        recruiter_broadcast=hitl_broadcast,
-        candidate_broadcast=candidate_notify,
-        event_batcher=event_batcher,
-    )
-    SESSION_HUBS[session_id] = hub
+    try:
+        # Resolve the linked Candidate row (sessions.candidate_id is an FK to
+        # candidates.id). For CANDIDATE users, auto-create/link the profile by
+        # email so the FK holds and require_session_access authorizes them.
+        cand_fk = None
+        if user.get("role") == "CANDIDATE":
+            email = user.get("email") or f"{user.get('sub')}@aegis-platform.com"
+            cand_row = db.query(Candidate).filter_by(email=email).first()
+            if not cand_row:
+                cand_row = Candidate(
+                    first_name="Candidate",
+                    last_name="",
+                    email=email,
+                    native_language=language or "en",
+                )
+                db.add(cand_row)
+                db.flush()
+            cand_fk = cand_row.id
+            candidate_id = cand_fk
+        elif candidate_id:
+            # Non-candidate callers may pass an explicit candidate profile id;
+            # only accept it if the row exists (FK safety).
+            cand_row = db.query(Candidate).filter_by(id=candidate_id).first()
+            cand_fk = cand_row.id if cand_row else None
 
-    plan_artifact = AgentArtifact(
-        session_id=session_id,
-        agent_name="hub",
-        artifact_type="SESSION_PLAN",
-        content_json=json.dumps({
+        # Optional recruiter assignment (validated users.id) so recruiters can
+        # actually connect via /ws/recruiter and pass require_session_access.
+        recruiter_fk = None
+        if recruiter_id_param:
+            rec_row = db.query(User).filter_by(id=recruiter_id_param).first()
+            if rec_row and rec_row.role in ("RECRUITER", "ADMIN"):
+                recruiter_fk = rec_row.id
+
+        existing = db.query(InterviewSession).filter_by(id=session_id).first()
+        if existing:
+            # Session row pre-created (invitation join / CV-first flow).
+            db_record = existing
+            if db_record.status not in ("COMPLETED", "ABORTED"):
+                db_record.status = "IN_PROGRESS"
+            if cand_fk and not db_record.candidate_id:
+                db_record.candidate_id = cand_fk
+            if recruiter_fk and not db_record.recruiter_id:
+                db_record.recruiter_id = recruiter_fk
+            db.commit()
+        else:
+            db_record = InterviewSession(
+                id=session_id,
+                status="IN_PROGRESS",
+                candidate_id=cand_fk,
+                recruiter_id=recruiter_fk,
+            )
+            db.add(db_record)
+            db.commit()
+        SESSIONS_ACTIVE.inc()
+        session_counted = True
+
+        async def hitl_broadcast(payload: dict):
+            payload["session_id"] = session_id
+            await broadcast_to_recruiter(session_id, payload)
+
+        async def candidate_notify(payload: dict):
+            try:
+                await websocket.send_json(payload)
+            except Exception:
+                pass
+
+        hub = AegisHub(
+            session_id=session_id,
+            candidate_id=candidate_id,
+            language=language,
+            job_role=job_role,
+            ai_client=ai_client,
+            db_session=db,
+            recruiter_broadcast=hitl_broadcast,
+            candidate_broadcast=candidate_notify,
+            event_batcher=event_batcher,
+            vector_store=memory_manager.get_vector_store(),
+        )
+        SESSION_HUBS[session_id] = hub
+
+        plan_artifact = AgentArtifact(
+            session_id=session_id,
+            agent_name="hub",
+            artifact_type="SESSION_PLAN",
+            content_json=json.dumps({
+                "session_id": session_id,
+                "language": language,
+                "job_role": job_role,
+                "memory_loaded": hub._memory_ctx.context_injected,
+                "procedures": hub._memory_ctx.relevant_procedures[:2],
+                "started_at": datetime.now(UTC).isoformat(),
+            }),
+        )
+        db.add(plan_artifact)
+        db.commit()
+
+        log.info("[ws/interview] Hub started — session=%s, role=%s, user=%s", session_id, job_role, user.get("sub", "unknown"))
+
+        await websocket.send_json({
+            "role": "ai",
+            "message": (
+                "Hello! I'm Aria, your AI interviewer for today. "
+                "I'm genuinely excited to learn about your background and experience. "
+                "Let's start — could you tell me about a technical project you've worked on recently "
+                "that you're particularly proud of? What was your specific contribution?"
+            ),
             "session_id": session_id,
-            "language": language,
-            "job_role": job_role,
-            "memory_loaded": hub._memory_ctx.context_injected,
-            "procedures": hub._memory_ctx.relevant_procedures[:2],
-            "started_at": datetime.now(timezone.utc).isoformat(),
-        }),
-    )
-    db.add(plan_artifact)
-    db.commit()
+            "agent_statuses": hub.agent_statuses,
+            "integrity_score": 100,
+        })
+    except Exception:
+        setup_failed = True
+        log.exception("[ws/interview] Setup failed — session=%s", session_id)
 
-    log.info("[ws/interview] Hub started — session=%s, role=%s, user=%s", session_id, job_role, user.get("sub", "unknown"))
-
-    await websocket.send_json({
-        "role": "ai",
-        "message": (
-            "Hello! I'm Aria, your AI interviewer for today. "
-            "I'm genuinely excited to learn about your background and experience. "
-            "Let's start — could you tell me about a technical project you've worked on recently "
-            "that you're particularly proud of? What was your specific contribution?"
-        ),
-        "session_id": session_id,
-        "agent_statuses": hub.agent_statuses,
-        "integrity_score": 100,
-    })
+    if setup_failed:
+        # Cleanup without falling into the message loop with no hub/DB state.
+        await _finalize_session()
+        return
 
     try:
         with tracer.start_as_current_span("ws_interview.session") as session_span:
@@ -1147,6 +1358,7 @@ async def ws_interview(websocket: WebSocket):
             while True:
                 if not await ws_rate_limiter.check_websocket(websocket):
                     await websocket.send_json({"role": "system", "message": "Rate limit exceeded. Please slow down."})
+                    await asyncio.sleep(0.5)
                     continue
 
                 raw = await websocket.receive_text()
@@ -1192,7 +1404,19 @@ async def ws_interview(websocket: WebSocket):
                     await websocket.send_json({"type": "pong", "timestamp": time.time()})
                     continue
 
+                if msg_type == "pong":
+                    continue
+
+                if msg_type == "recruiter_decision":
+                    # Recruiter decisions belong on /ws/recruiter/{id}, not the
+                    # candidate socket. Acknowledge without tearing down.
+                    await websocket.send_json({"role": "system", "message": "Recruiter decisions are not accepted on this channel."})
+                    continue
+
                 # user_message (default)
+                if not isinstance(validated, WSUserMessage):
+                    await websocket.send_json({"role": "system", "message": f"Unsupported message type: {msg_type}"})
+                    continue
                 text = validated.message.strip()
                 if not text:
                     continue
@@ -1205,50 +1429,32 @@ async def ws_interview(websocket: WebSocket):
                         "role": "ai",
                         "message": "I'm here to conduct a fair technical interview. Let's stay focused on the question at hand.",
                         "injection_blocked": True,
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                        "timestamp": datetime.now(UTC).isoformat(),
                     })
                     continue
 
                 response = await hub.think_and_respond(text)
                 await websocket.send_json(response)
 
-            if response.get("code_review"):
-                cr = response["code_review"]
-                artifact = AgentArtifact(
-                    session_id=session_id,
-                    agent_name="code_review",
-                    artifact_type="CODE_REVIEW",
-                    content_json=json.dumps(cr),
-                )
-                db.add(artifact)
-                db.commit()
+                if response.get("code_review"):
+                    cr = response["code_review"]
+                    artifact = AgentArtifact(
+                        session_id=session_id,
+                        agent_name="code_review",
+                        artifact_type="CODE_REVIEW",
+                        content_json=json.dumps(cr),
+                    )
+                    db.add(artifact)
+                    db.commit()
 
-            WS_LATENCY.labels(endpoint="ws_interview").observe(time.time() - start_ts)
+                WS_LATENCY.labels(endpoint="ws_interview").observe(time.time() - start_ts)
 
     except WebSocketDisconnect:
         log.info("[ws/interview] Disconnected — session=%s", session_id)
-        risk_summary = await hub.end_session()
-
-        risk_artifact = AgentArtifact(
-            session_id=session_id,
-            agent_name="cv_agent",
-            artifact_type="RISK_REPORT",
-            content_json=json.dumps(risk_summary),
-        )
-        db.add(risk_artifact)
-
-        db_record.status = "COMPLETED"
-        db_record.end_time = datetime.now(timezone.utc)
-        db_record.trust_score = hub.integrity_score
-        db.commit()
-
-    except Exception as e:
-        log.error("[ws/interview] Fatal: %s", e, exc_info=True)
+    except Exception:
+        log.exception("[ws/interview] Fatal")
     finally:
-        SESSION_HUBS.pop(session_id, None)
-        db.close()
-        active_ws_connections.pop(f"interview:{session_id}", None)
-        SESSIONS_ACTIVE.dec()
+        await _finalize_session()
 
 
 # ─── WebSocket: Recruiter / HITL ─────────────────────────────────────────────
@@ -1292,7 +1498,7 @@ async def ws_recruiter(websocket: WebSocket, session_id: str):
         await websocket.close(code=4003, reason="Rate limit exceeded")
         return
 
-    await websocket.accept()
+    await websocket.accept(subprotocol=selected_websocket_subprotocol(websocket))
 
     # H-14: Prevent recruiter socket hijacking — close existing connection
     existing_ws = recruiter_sockets.get(session_id)
@@ -1352,11 +1558,23 @@ async def ws_recruiter(websocket: WebSocket, session_id: str):
             if action == "TERMINATE":
                 log.warning("[ws/recruiter] TERMINATE issued for session %s", session_id)
                 if cand_ws:
-                    await cand_ws.send_json({"type": "session_terminated", "reason": "Reviewer terminated the session.", "audit_id": audit_id})
+                    try:
+                        await cand_ws.send_json({"type": "session_terminated", "reason": "Reviewer terminated the session.", "audit_id": audit_id})
+                    except Exception:
+                        pass
+                    # Actually end the candidate loop — its receive_text will
+                    # raise WebSocketDisconnect and finalize the session.
+                    try:
+                        await cand_ws.close(code=4001, reason="Terminated by reviewer")
+                    except Exception:
+                        pass
             elif action == "WARN_CANDIDATE":
                 log.info("[ws/recruiter] WARN issued for session %s", session_id)
                 if cand_ws:
-                    await cand_ws.send_json({"type": "candidate_warning", "message": "Your session has been flagged. Please ensure compliance with proctoring guidelines.", "audit_id": audit_id})
+                    try:
+                        await cand_ws.send_json({"type": "candidate_warning", "message": "Your session has been flagged. Please ensure compliance with proctoring guidelines.", "audit_id": audit_id})
+                    except Exception:
+                        pass
             elif action == "FLAG_FOR_REVIEW":
                 log.info("[ws/recruiter] FLAG_FOR_REVIEW issued for session %s (audit_id=%s)", session_id, audit_id)
             elif action == "IGNORE":
@@ -1384,11 +1602,15 @@ async def ws_recruiter(websocket: WebSocket, session_id: str):
 
     except WebSocketDisconnect:
         log.info("[ws/recruiter] Recruiter disconnected from session %s", session_id)
-    except Exception as e:
-        log.error("[ws/recruiter] Error: %s", e, exc_info=True)
+    except Exception:
+        log.exception("[ws/recruiter] Error")
     finally:
-        recruiter_sockets.pop(session_id, None)
-        active_ws_connections.pop(f"recruiter:{session_id}", None)
+        # Only remove our own registry entry — a reconnect may have already
+        # replaced it with a newer socket (H-14 duplicate handling).
+        if recruiter_sockets.get(session_id) is websocket:
+            recruiter_sockets.pop(session_id, None)
+        if active_ws_connections.get(f"recruiter:{session_id}") is websocket:
+            active_ws_connections.pop(f"recruiter:{session_id}", None)
 
 
 # ─── REST Endpoints ───────────────────────────────────────────────────────────
@@ -1485,8 +1707,8 @@ def create_invitation(body: InvitationCreateRequest, user: dict = Depends(requir
     if user.get("role") not in ("RECRUITER", "ADMIN"):
         raise HTTPException(status_code=403, detail="Only recruiters and admins can create invitations")
 
-    import secrets
     import hashlib
+    import secrets
     from datetime import timedelta
 
     db = SessionLocal()
@@ -1495,6 +1717,10 @@ def create_invitation(body: InvitationCreateRequest, user: dict = Depends(requir
         if not session:
             raise HTTPException(status_code=404, detail="Session not found")
 
+        # Only the assigned recruiter (or ADMIN) may mint invitations.
+        if user.get("role") != "ADMIN" and session.recruiter_id != user.get("sub"):
+            raise HTTPException(status_code=403, detail="Not assigned to this session")
+
         existing = db.query(SessionInvitation).filter_by(session_id=body.session_id).first()
         if existing:
             raise HTTPException(status_code=409, detail="Invitation already exists for this session")
@@ -1502,7 +1728,7 @@ def create_invitation(body: InvitationCreateRequest, user: dict = Depends(requir
         token = secrets.token_urlsafe(32)
         token_hash = hashlib.sha256(token.encode()).hexdigest()
         token_prefix = token[:8]
-        expires_at = datetime.now(timezone.utc) + timedelta(hours=body.expires_hours)
+        expires_at = datetime.now(UTC) + timedelta(hours=body.expires_hours)
 
         invitation = SessionInvitation(
             session_id=body.session_id,
@@ -1512,7 +1738,12 @@ def create_invitation(body: InvitationCreateRequest, user: dict = Depends(requir
             expires_at=expires_at,
         )
         db.add(invitation)
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            # UNIQUE(session_id) race: another request minted first.
+            db.rollback()
+            raise HTTPException(status_code=409, detail="Invitation already exists for this session")
 
         return InvitationCreateResponse(
             invitation_id=invitation.id,
@@ -1537,25 +1768,42 @@ def join_via_invitation(body: InvitationJoinRequest):
         if not invitation:
             raise HTTPException(status_code=404, detail="Invalid invitation token")
 
-        if invitation.status == "USED":
+        exp = invitation.expires_at
+        if exp is not None and exp.tzinfo is None:
+            exp = exp.replace(tzinfo=UTC)
+        now = datetime.now(UTC)
+        if invitation.status == "EXPIRED" or (exp is not None and now > exp):
+            if invitation.status == "PENDING":
+                db.execute(
+                    sa_update(SessionInvitation)
+                    .where(SessionInvitation.id == invitation.id, SessionInvitation.status == "PENDING")
+                    .values(status="EXPIRED")
+                )
+                db.commit()
+            raise HTTPException(status_code=410, detail="Invitation expired")
+
+        if invitation.status != "PENDING":
             raise HTTPException(status_code=410, detail="Invitation already used")
 
-        if invitation.status == "EXPIRED":
-            raise HTTPException(status_code=410, detail="Invitation expired")
-
-        if datetime.now(timezone.utc) > invitation.expires_at:
-            invitation.status = "EXPIRED"
-            db.commit()
-            raise HTTPException(status_code=410, detail="Invitation expired")
-
-        invitation.used_at = datetime.now(timezone.utc)
-        invitation.status = "USED"
+        # Atomic claim: only the request that flips PENDING→USED wins; a
+        # concurrent second join sees rowcount 0 and is rejected (no double-use).
+        result = db.execute(
+            sa_update(SessionInvitation)
+            .where(SessionInvitation.id == invitation.id, SessionInvitation.status == "PENDING")
+            .values(status="USED", used_at=now)
+        )
+        if result.rowcount != 1:
+            db.rollback()
+            raise HTTPException(status_code=410, detail="Invitation already used")
 
         session = db.query(InterviewSession).filter_by(id=invitation.session_id).first()
         if session:
             session.status = "IN_PROGRESS"
 
-        access_token = create_access_token({"sub": invitation.session_id, "role": "CANDIDATE", "email": f"invited-{invitation.session_id[:8]}@aegis-platform.com"})
+        # sub must be the session's candidate_id (a candidates.id), matching
+        # the ws_cv/w​s_interview authorization checks — not the session id.
+        token_sub = session.candidate_id if session and session.candidate_id else invitation.session_id
+        access_token = create_access_token({"sub": token_sub, "role": "CANDIDATE", "email": f"invited-{invitation.session_id[:8]}@aegis-platform.com"})
         db.commit()
 
         return InvitationJoinResponse(
@@ -1646,7 +1894,7 @@ def login(body: LoginRequest, request: Request):
         failed_login_attempts[lockout_key] = 0
         lockout_threshold.pop(lockout_key, None)
 
-        user.last_login = datetime.now(timezone.utc)
+        user.last_login = datetime.now(UTC)
         db.commit()
 
         access_token = create_access_token({"sub": user.id, "role": user.role, "email": user.email})
@@ -1671,11 +1919,22 @@ def refresh_token(body: RefreshRequest):
 
         # H-12: Refresh token rotation
         token_jti = payload.get("jti")
-        if token_jti and not mark_refresh_token_used(token_jti):
+        if not token_jti:
+            raise HTTPException(status_code=401, detail="Invalid refresh token")
+        if not mark_refresh_token_used(token_jti, exp=float(payload.get("exp") or 0)):
             raise HTTPException(status_code=401, detail="Refresh token already used")
 
-        # H-12: Issue new refresh token, invalidate old one
-        access_token = create_access_token({"sub": payload["sub"]})
+        # H-12: Issue new refresh token, invalidate old one.
+        # Re-issue with the user's current role/email (H4): refresh tokens are
+        # minted with only `sub`, so reconstruct claims from the DB row.
+        db = SessionLocal()
+        try:
+            db_user = db.query(User).filter_by(id=payload["sub"]).first()
+            if not db_user:
+                raise HTTPException(status_code=401, detail="Invalid refresh token")
+            access_token = create_access_token({"sub": db_user.id, "role": db_user.role, "email": db_user.email})
+        finally:
+            db.close()
         new_refresh_token = create_refresh_token({"sub": payload["sub"]})
         return TokenResponse(
             access_token=access_token,
@@ -1752,7 +2011,11 @@ async def require_session_access(session_id: str, user: dict = Depends(require_a
                 raise HTTPException(status_code=403, detail="Access denied: not assigned to this session")
             return user
 
-        # CANDIDATE role
+        # CANDIDATE role — sessions store candidate_id as the users.id
+        # (ws_interview: cand_sub = user.sub for CANDIDATEs). Accept either
+        # the direct users.id match or a linked Candidate row by email.
+        if session.candidate_id == user.get("sub"):
+            return user
         candidate = db.query(Candidate).filter_by(email=user.get("email")).first()
         if not candidate or session.candidate_id != candidate.id:
             raise HTTPException(status_code=403, detail="Access denied to this session")
@@ -1782,7 +2045,7 @@ def get_artifacts(session_id: str, user: dict = Depends(require_session_access))
                 "type": a.artifact_type,
                 "created_at": a.created_at.isoformat(),
                 "has_content": bool(a.content_json),
-                "content": json.loads(a.content_json[:100000]) if a.content_json else None,
+                "content": json.loads(a.content_json) if a.content_json else None,
             } for a in artifacts]
         }
     finally:
@@ -1803,7 +2066,7 @@ async def get_integrity_report(session_id: str, user: dict = Depends(require_ses
         return {
             "session_id": session_id,
             "status": session.status,
-            "integrity_score": session.trust_score or 100,
+            "integrity_score": session.trust_score if session.trust_score is not None else 100,
             "anomaly_count": len(events),
             "risk_breakdown": {
                 "HIGH": sum(1 for e in events if e.severity == "HIGH"),
@@ -1821,8 +2084,8 @@ async def get_integrity_report(session_id: str, user: dict = Depends(require_ses
 
 
 # ─── Serve Frontend SPA in Production (H-17) ──────────────────────────────────
-from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 dist_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "../frontend/dist"))
 if os.path.exists(dist_path):
@@ -1831,7 +2094,7 @@ if os.path.exists(dist_path):
 
     @app.get("/{full_path:path}")
     async def spa_fallback(full_path: str):
-        if full_path.startswith("api/") or full_path.startswith("ws/"):
+        if full_path.startswith(("api/", "ws/")):
             return JSONResponse({"error": "not_found"}, status_code=404)
         return FileResponse(os.path.join(dist_path, "index.html"))
 else:

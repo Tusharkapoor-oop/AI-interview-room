@@ -1,5 +1,5 @@
 /**
- * App.jsx — Aegis Interview Room v5.0
+ * App.jsx — Aegis Interview Room v6.0 GLOSSY
  *
  * Phase router:
  *   landing → onboard → mode_select → identity → liveness → env_scan
@@ -8,28 +8,31 @@
  *   → security_dashboard (live-accessible from nav)
  *   → ide
  */
-import React, { useEffect } from 'react';
+import React, { Suspense, lazy, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import './i18n';
+import './styles/design-tokens.css';
+import './styles/glossy.css';
+import './styles/animations.css';
+import './styles/base.css';
 
 import { useAegisStore } from './useAegisStore';
 import ErrorBoundary          from './ErrorBoundary';
 import AegisToast              from './AegisToast';
-import LuxLanding              from './lux-concierge/LuxConciergeApp';
-import './lux-concierge/mountLuxLanding';
-import OnboardScreen           from './OnboardScreen';
-import InterviewerModeSelector from './InterviewerModeSelector';
-import IdentityVerification    from './IdentityVerification';
-import LivenessChallenge       from './LivenessChallenge';
-import EnvironmentScan         from './EnvironmentScan';
-import CalibrationScreen       from './CalibrationScreen';
-import InterviewArena          from './InterviewArena';
-import HumanInterviewerPanel   from './HumanInterviewerPanel';
-import CommandCenter           from './CommandCenter';
-import RecruiterGodMode        from './RecruiterGodMode';
-import IDEView                 from './IDEView';
-import ScoreReport             from './ScoreReport';
-import SecurityDashboard       from './SecurityDashboard';
+const LuxLanding = lazy(() => import('./lux-concierge/LuxConciergeApp'));
+const OnboardScreen = lazy(() => import('./OnboardScreen'));
+const InterviewerModeSelector = lazy(() => import('./InterviewerModeSelector'));
+const IdentityVerification = lazy(() => import('./IdentityVerification'));
+const LivenessChallenge = lazy(() => import('./LivenessChallenge'));
+const EnvironmentScan = lazy(() => import('./EnvironmentScan'));
+const CalibrationScreen = lazy(() => import('./CalibrationScreen'));
+const InterviewArena = lazy(() => import('./InterviewArena'));
+const HumanInterviewerPanel = lazy(() => import('./HumanInterviewerPanel'));
+const CommandCenter = lazy(() => import('./CommandCenter'));
+const RecruiterGodMode = lazy(() => import('./RecruiterGodMode'));
+const IDEView = lazy(() => import('./IDEView'));
+const ScoreReport = lazy(() => import('./ScoreReport'));
+const SecurityDashboard = lazy(() => import('./SecurityDashboard'));
 
 const LANGUAGES = [
   { code: 'en', label: '🇺🇸 EN' },
@@ -68,16 +71,15 @@ const MODE_COLORS = {
   admin: 'var(--aegis-amber)',
 };
 
-// ── Top Navigation Bar ───────────────────────────────────────────────────────
+// ── Top Navigation Bar — Glossy v6 ────────────────────────────────────────────
 function TopBar() {
   const {
     phase, setPhase, integrityScore, language, setLanguage,
     interviewMode,
   } = useAegisStore();
   const { i18n } = useTranslation();
-  useEffect(() => { i18n.changeLanguage(language); }, [language]);
+  useEffect(() => { i18n.changeLanguage(language); }, [i18n, language]);
 
-  // Hide top bar on landing phase entirely
   if (phase === 'landing') return null;
 
   const isCandidateFlow = CANDIDATE_PHASES.includes(phase);
@@ -92,7 +94,7 @@ function TopBar() {
         <div className="brand-shield" aria-hidden="true">⬡</div>
         <div className="brand-text">
           <div className="brand-name">Aegis</div>
-          <div className="brand-sub">Interview Room · v4.2</div>
+          <div className="brand-sub">Interview Room · v6.0 GLOSSY</div>
         </div>
       </div>
 
@@ -121,71 +123,44 @@ function TopBar() {
         </div>
       )}
 
-      {/* Admin / Recruiter / Human-Interviewer nav */}
+      {/* Admin nav */}
       {(isAdminView && !isSecDash) && (
         <div className="phase-indicator">
-          <button
-            className={`phase-step ${phase === 'recruiter' ? 'active' : 'done'}`}
-            onClick={() => setPhase('recruiter')}
-          >🎯 Command Center</button>
-          <button
-            className={`phase-step ${phase === 'god_mode' ? 'active' : 'done'}`}
-            onClick={() => setPhase('god_mode')}
-          >⚡ God Mode</button>
-          <button
-            className={`phase-step ${phase === 'human_interviewer' ? 'active' : 'done'}`}
-            onClick={() => setPhase('human_interviewer')}
-          >👤 Interviewer</button>
-          <button
-            className={`phase-step ${phase === 'ide' ? 'active' : 'done'}`}
-            onClick={() => setPhase('ide')}
-          >💻 Live IDE</button>
-          <button className="phase-step" onClick={() => setPhase('interview')} style={{ opacity: 0.6 }}>
-            ← Interview
-          </button>
+          <button className={`phase-step ${phase === 'recruiter' ? 'active' : 'done'}`} onClick={() => setPhase('recruiter')}>🎯 Command Center</button>
+          <button className={`phase-step ${phase === 'god_mode' ? 'active' : 'done'}`} onClick={() => setPhase('god_mode')}>⚡ God Mode</button>
+          <button className={`phase-step ${phase === 'human_interviewer' ? 'active' : 'done'}`} onClick={() => setPhase('human_interviewer')}>👤 Interviewer</button>
+          <button className={`phase-step ${phase === 'ide' ? 'active' : 'done'}`} onClick={() => setPhase('ide')}>💻 Live IDE</button>
+          <button className="phase-step" onClick={() => setPhase('interview')} style={{ opacity: 0.6 }}>← Interview</button>
         </div>
       )}
 
-      {/* Security Dashboard breadcrumb */}
+      {/* Security Dashboard */}
       {isSecDash && (
         <div className="phase-indicator">
           <button className="phase-step done" onClick={() => setPhase('onboard')}>← Back</button>
           <span className="phase-sep">›</span>
-          <div className="phase-step active" style={{ borderColor: 'var(--aegis-red)', color: 'var(--aegis-red)' }}>
-            ☠ Security Intel
-          </div>
+          <div className="phase-step active">☠ Security Intel</div>
         </div>
       )}
 
       {/* Right controls */}
-      <div className="top-right-controls" style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+      <div className="top-right-controls">
         <button
+          className="btn-secondary"
           onClick={() => setPhase('security_dashboard')}
-          style={{
-            background: 'rgba(239, 68, 68, 0.15)',
-            border: '1px solid var(--aegis-red)',
-            color: 'var(--aegis-red)',
-            padding: '4px 10px',
-            borderRadius: '6px',
-            fontSize: '0.72rem',
-            fontWeight: 700,
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '6px'
-          }}
+          style={{ borderColor: 'var(--aegis-red)', color: 'var(--aegis-red)', fontSize: '0.72rem', padding: '4px 10px' }}
         >
           <span>☠</span> Security Intel
         </button>
 
-        <span className="score-badge" style={{ fontSize: '0.8rem', fontWeight: 700, color: integrityScore < 40 ? '#ef4444' : integrityScore < 75 ? '#f59e0b' : '#10b981' }}>
+        <span className="score-badge" style={{ fontWeight: 700, color: integrityScore < 40 ? 'var(--aegis-red)' : integrityScore < 75 ? 'var(--aegis-amber)' : 'var(--aegis-green)' }}>
           🛡️ Score: {integrityScore}%
         </span>
 
         <select
           value={language}
           onChange={e => setLanguage(e.target.value)}
-          style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', padding: '4px 8px', borderRadius: '6px', fontSize: '0.75rem' }}
+          className="lang-btn"
         >
           {LANGUAGES.map(l => (
             <option key={l.code} value={l.code}>{l.label}</option>
@@ -194,7 +169,6 @@ function TopBar() {
         {phase === 'interview' && (
           <button
             className="btn-secondary"
-            style={{ padding: '4px 12px', fontSize: '0.72rem' }}
             onClick={() => setPhase('recruiter')}
           >
             Recruiter View →
@@ -212,7 +186,7 @@ function SessionTimer() {
     if (!['interview', 'human_interviewer', 'recruiter', 'god_mode', 'ide'].includes(phase)) return;
     const t = setInterval(tickSession, 1000);
     return () => clearInterval(t);
-  }, [phase]);
+  }, [phase, tickSession]);
   return null;
 }
 
@@ -296,10 +270,17 @@ export default function App() {
   return (
     <ErrorBoundary>
       <div className="aegis-shell" role="application" style={{ width: '100%', maxWidth: '100vw', overflowX: 'hidden' }}>
+        <div className="aegis-ambient" aria-hidden="true" />
         <StrictMandatoryOverlay />
         <SessionTimer />
         <TopBar />
-        <PhaseView />
+        <Suspense fallback={
+          <div role="status" aria-live="polite" style={{ minHeight: '60vh', display: 'grid', placeItems: 'center', color: 'var(--text-2)' }}>
+            Loading workspace…
+          </div>
+        }>
+          <PhaseView />
+        </Suspense>
         <AegisToast />
       </div>
     </ErrorBoundary>

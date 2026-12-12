@@ -10,15 +10,14 @@ Uses numpy for performance — this is the authoritative source.
 """
 
 import math
-from typing import List, Tuple
 
 import numpy as np
 
 
 def kolmogorov_smirnov_2samp(
-    sample1: List[float],
-    sample2: List[float],
-) -> Tuple[float, float]:
+    sample1: list[float],
+    sample2: list[float],
+) -> tuple[float, float]:
     """
     Two-sample Kolmogorov-Smirnov test.
     Returns (ks_statistic, p_value).
@@ -59,8 +58,8 @@ def kolmogorov_smirnov_2samp(
 
 
 def evaluate_baseline_divergence(
-    current_features: List[float],
-    baseline: List[float],
+    current_features: list[float],
+    baseline: list[float],
     threshold: float = 0.3,
     alpha: float = 0.05,
 ) -> dict:

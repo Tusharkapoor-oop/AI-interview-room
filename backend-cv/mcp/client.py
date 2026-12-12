@@ -19,8 +19,8 @@ Supports both:
 """
 import logging
 import uuid
-from datetime import datetime, timezone
-from typing import Callable
+from collections.abc import Callable
+from datetime import UTC, datetime
 
 log = logging.getLogger("aegis.mcp.client")
 
@@ -124,7 +124,7 @@ class MCPClient:
             "session_id": session_id,
             "tool":       tool_path,
             "params_keys": list(params.keys()),
-            "timestamp":  datetime.now(timezone.utc).isoformat(),
+            "timestamp":  datetime.now(UTC).isoformat(),
         }
         self._invocation_log.append(log_entry)
         log.info("[MCPClient] Invoking %s — params_keys=%s", tool_path, list(params.keys()))

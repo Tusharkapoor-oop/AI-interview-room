@@ -1,12 +1,13 @@
 import logging
 import time
-from typing import Any, Callable, Dict
+from collections.abc import Callable
+from typing import Any
 
 log = logging.getLogger("aegis.circuit_breaker")
 
 
 class CircuitBreakerState:
-    __slots__ = ("failures", "last_failure_time", "is_open", "half_open_attempts")
+    __slots__ = ("failures", "half_open_attempts", "is_open", "last_failure_time")
 
     def __init__(self):
         self.failures: int = 0
@@ -27,7 +28,7 @@ class AgentCircuitBreaker:
         self.threshold = opts.get("threshold", DEFAULT_OPTS["threshold"])
         self.recovery_timeout = opts.get("recovery_timeout", DEFAULT_OPTS["recovery_timeout"])
         self.half_open_max_attempts = opts.get("half_open_max_attempts", DEFAULT_OPTS["half_open_max_attempts"])
-        self._states: Dict[str, CircuitBreakerState] = {}
+        self._states: dict[str, CircuitBreakerState] = {}
 
     def _get_state(self, agent_name: str) -> CircuitBreakerState:
         if agent_name not in self._states:

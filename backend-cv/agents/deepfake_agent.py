@@ -1,5 +1,5 @@
 import math
-from typing import TYPE_CHECKING, List, Dict, Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
     from agents.gend_service import GenDService
@@ -21,17 +21,22 @@ class DeepfakeAgentEvaluator:
         self.gend_auroc_threshold = gend_auroc_threshold
         self.gend_service = gend_service
 
-    def calibrate_gend_threshold(self, baseline_scores: List[float], false_positive_rate: float = 0.05) -> float:
-        """Calibrate GenD detection threshold based on empirical normal baseline distribution."""
+    def calibrate_gend_threshold(self, baseline_scores: list[float], false_positive_rate: float = 0.05) -> float:
+        """Calibrate GenD detection threshold based on empirical normal baseline distribution.
+
+        Score convention: higher = more likely deepfake. The threshold is the
+        (1 - FPR) quantile of normal-baseline scores, so only
+        `false_positive_rate` of normal traffic exceeds it.
+        """
         if not baseline_scores:
             return self.gend_auroc_threshold
         sorted_scores = sorted(float(s) for s in baseline_scores)
-        idx = max(0, min(len(sorted_scores) - 1, int(len(sorted_scores) * false_positive_rate)))
+        idx = max(0, min(len(sorted_scores) - 1, int(len(sorted_scores) * (1.0 - false_positive_rate))))
         self.gend_auroc_threshold = round(sorted_scores[idx], 4)
         return self.gend_auroc_threshold
 
     @staticmethod
-    def pearson_correlation(s1: List[float], s2: List[float]) -> float:
+    def pearson_correlation(s1: list[float], s2: list[float]) -> float:
         n = min(len(s1), len(s2))
         if n < 2:
             return 0.0
@@ -53,8 +58,8 @@ class DeepfakeAgentEvaluator:
         return num / math.sqrt(den1 * den2)
 
     def evaluate_lip_synchronization(
-        self, mouth_opening_velocity: List[float], audio_energy_envelope: List[float], sample_rate_hz: float = 30.0
-    ) -> Dict[str, Any]:
+        self, mouth_opening_velocity: list[float], audio_energy_envelope: list[float], sample_rate_hz: float = 30.0
+    ) -> dict[str, Any]:
         """
         Lip-sync audio-visual synchronization via cross-correlation.
 
@@ -112,9 +117,9 @@ class DeepfakeAgentEvaluator:
 
     def evaluate_gend_deepfake(
         self,
-        clip_embedding: Optional[List[float]] = None,
-        gend_score: Optional[float] = None,
-    ) -> Dict[str, Any]:
+        clip_embedding: list[float] | None = None,
+        gend_score: float | None = None,
+    ) -> dict[str, Any]:
         """
         GenD (WACV 2026) integration path.
         GenD: fine-tunes only LayerNorm (0.03% params) on CLIP/PE/DINO encoders.
@@ -129,7 +134,8 @@ class DeepfakeAgentEvaluator:
         Models: huggingface.co/yermandy/GenD_CLIP_L_14
         """
         if gend_score is not None:
-            deepfake_flagged = gend_score < self.gend_auroc_threshold
+            # Convention: higher gend_score = more likely deepfake (P(fake)).
+            deepfake_flagged = gend_score > self.gend_auroc_threshold
             return {
                 "model": "GenD_CLIP_L_14",
                 "gend_score": round(gend_score, 4),
@@ -171,7 +177,7 @@ class DeepfakeAgentEvaluator:
         expected_response: str,
         actual_response: str,
         response_latency_s: float,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """
         Challenge-response test for deepfake detection.
         Issues a randomized action (e.g., "look left", "blink twice", "raise left hand")
@@ -200,12 +206,12 @@ class DeepfakeAgentEvaluator:
 
     def evaluate_stream(
         self,
-        mouth_velocities: List[float],
-        audio_energies: List[float],
-        spectral_artifact_scores: List[float],
+        mouth_velocities: list[float],
+        audio_energies: list[float],
+        spectral_artifact_scores: list[float],
         sample_rate_hz: float = 30.0,
-        gend_score: Optional[float] = None,
-    ) -> Dict[str, Any]:
+        gend_score: float | None = None,
+    ) -> dict[str, Any]:
         lip_res = self.evaluate_lip_synchronization(mouth_velocities, audio_energies, sample_rate_hz)
         avg_artifact_score = (
             sum(spectral_artifact_scores) / max(1, len(spectral_artifact_scores))
@@ -223,6 +229,13 @@ class DeepfakeAgentEvaluator:
             gend_deepfake = gend_res["deepfake_flagged"]
 
         deepfake_detected = lip_fail or artifact_flag or (gend_deepfake if gend_deepfake is not None else False)
+
+        # Insufficient lip-sync data is "unknown", not a failure: with <10
+        # frames there is no cross-correlation evidence either way.
+        lip_insufficient = (len(mouth_velocities) < 10 or len(audio_energies) < 10)
+        if lip_insufficient:
+            lip_fail = False
+            deepfake_detected = artifact_flag or (gend_deepfake if gend_deepfake is not None else False)
 
         risk_score = 0.0
         if lip_fail:

@@ -19,8 +19,7 @@ Modes:
   - evaluate_accumulated(): Temporal accumulation across windows (research)
 """
 
-from typing import Dict, Any, List
-
+from typing import Any
 
 CANONICAL_FUSION_WEIGHTS = {
     "gaze": 0.225,
@@ -40,7 +39,7 @@ class FusionEngine:
 
     def __init__(
         self,
-        weights: Dict[str, float] = None,
+        weights: dict[str, float] | None = None,
         termination_threshold: float = 0.65,
         n_required_channels: int = 3,
         temporal_accumulation_windows: int = 3,
@@ -54,10 +53,10 @@ class FusionEngine:
         self.temporal_decay_factor = temporal_decay_factor
         self.window_duration = window_duration_sec
 
-        self._packet_queue: List[tuple] = []
-        self._temporal_history: List[dict] = []
+        self._packet_queue: list[tuple] = []
+        self._temporal_history: list[dict] = []
 
-    def evaluate(self, channel_risks: Dict[str, float]) -> Dict[str, Any]:
+    def evaluate(self, channel_risks: dict[str, float]) -> dict[str, Any]:
         """Simple weighted-average composite risk score. Backward-compatible with fusion.py."""
         composite_risk = sum(
             self.weights.get(ch, 0.0) * max(0.0, min(1.0, risk))
@@ -86,17 +85,17 @@ class FusionEngine:
             ),
         }
 
-    def process_packet(self, channel_id: str, timestamp: float, anomaly_score: float, details: str = "", is_triggered: bool = False) -> Dict[str, Any]:
+    def process_packet(self, channel_id: str, timestamp: float, anomaly_score: float, details: str = "", is_triggered: bool = False) -> dict[str, Any]:
         """Add a channel packet and evaluate with N>=3 windowed rule. Returns fusion decision dict."""
         self._packet_queue.append((channel_id, timestamp, anomaly_score, is_triggered, details))
         self._packet_queue = [p for p in self._packet_queue if timestamp - p[1] <= self.window_duration]
 
-        latest_scores: Dict[str, float] = {ch: 0.0 for ch in CHANNEL_NAMES}
+        latest_scores: dict[str, float] = {ch: 0.0 for ch in CHANNEL_NAMES}
         triggered_channels: set = set()
-        details_list: List[str] = []
+        details_list: list[str] = []
 
         for p in self._packet_queue:
-            cid, ts, ascore, trig, det = p
+            cid, _ts, ascore, trig, det = p
             if ascore > latest_scores.get(cid, 0.0):
                 latest_scores[cid] = ascore
             if trig:
@@ -125,11 +124,11 @@ class FusionEngine:
             "action_level": action,
             "channel_deviations": N,
             "integrity_score": round(integrity_score, 1),
-            "triggered_channels": sorted(list(triggered_channels)),
+            "triggered_channels": sorted(triggered_channels),
             "description": desc,
         }
 
-    def evaluate_windowed(self, channel_scores: Dict[str, float]) -> Dict[str, Any]:
+    def evaluate_windowed(self, channel_scores: dict[str, float]) -> dict[str, Any]:
         """Evaluate with N>=3 rule: at least N channels must independently exceed threshold."""
         flagged_count = sum(1 for v in channel_scores.values() if v >= 0.4)
         composite_risk = sum(
@@ -148,13 +147,13 @@ class FusionEngine:
             "session_terminated": violation_flagged,
         }
 
-    def add_temporal_window(self, window_scores: Dict[str, float], timestamp: float) -> None:
+    def add_temporal_window(self, window_scores: dict[str, float], timestamp: float) -> None:
         """Add a temporal window for accumulated risk evaluation."""
         self._temporal_history.append({"scores": window_scores, "ts": timestamp})
         if len(self._temporal_history) > self.temporal_accumulation_windows:
             self._temporal_history.pop(0)
 
-    def evaluate_accumulated(self) -> Dict[str, Any]:
+    def evaluate_accumulated(self) -> dict[str, Any]:
         """Temporal accumulation: risk trending over time with decay."""
         if len(self._temporal_history) < 2:
             return {"temporal_accumulated_risk": 0.0, "temporal_windows_evaluated": len(self._temporal_history)}

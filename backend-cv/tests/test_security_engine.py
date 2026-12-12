@@ -1,12 +1,12 @@
 import time
 
+from agents.fusion import FusionEngine
 from agents.security_engine import (
     GestureRecognitionEngine,
     HybridGazeTracker,
     KSAnomalyDetector,
     LivenessVerifier,
 )
-from agents.fusion import FusionEngine
 
 
 def test_ks_detector_flags_shifted_distribution():

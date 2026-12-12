@@ -44,8 +44,14 @@ import TransparencyNotice from './TransparencyNotice';
 
 
 const WS_BASE = import.meta.env.VITE_WS_URL || `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`;
-const CV_WS  = `${WS_BASE}/ws/cv`;
-const INT_WS = `${WS_BASE}/ws/interview`;
+
+// One UUID minted per InterviewArena mount, shared by /ws/cv and
+// /ws/interview so CV telemetry links to the interview session row.
+const SHARED_SESSION_ID = (typeof crypto !== 'undefined' && crypto.randomUUID)
+  ? crypto.randomUUID()
+  : `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}-${Math.random().toString(16).slice(2)}`;
+const CV_WS  = `${WS_BASE}/ws/cv?session_id=${encodeURIComponent(SHARED_SESSION_ID)}`;
+const INT_WS = `${WS_BASE}/ws/interview?session_id=${encodeURIComponent(SHARED_SESSION_ID)}`;
 
 const QUESTIONS = {
   technical: [
@@ -130,6 +136,7 @@ const InterviewArena = React.memo(function InterviewArena() {
     recordAttention,
     setPhase, integrityScore,
     sessionConfig,
+    setSessionId, setAgentStatuses, setServerIntegrityScore,
     hitlEvent, clearHitlEvent,
     relaxedProctoringEnabled,
     riskEvents
@@ -144,6 +151,8 @@ const InterviewArena = React.memo(function InterviewArena() {
   const gazeWarningsCount = useRef(0);
   const gazeAnomalyStart  = useRef(null);
   const noFaceStart       = useRef(null);
+  const noFaceLogged      = useRef(false);
+  const warningTimeoutRef = useRef(null);
 
   const [input, setInput]           = useState('');
   const [showWarning, setWarning]   = useState(false);
@@ -205,10 +214,11 @@ const InterviewArena = React.memo(function InterviewArena() {
   // Matches live voice against the enrolled profile from calibration.
   const { matchScore: speakerMatchScore } = useSpeakerVerification(true);
 
+  const { markQuestionShown } = keystroke;
   // Trigger markQuestionShown on question index change
   useEffect(() => {
-    keystroke.markQuestionShown();
-  }, [qIndex]);
+    markQuestionShown();
+  }, [markQuestionShown, qIndex]);
 
   // Monitor HITL active re-challenge events
   useEffect(() => {
@@ -228,7 +238,7 @@ const InterviewArena = React.memo(function InterviewArena() {
       .then(s => { if (videoRef.current) videoRef.current.srcObject = s; })
       .catch(() => showToast('Camera access is required.', 'error'));
     return () => stopGlobalCameraStream();
-  }, []);
+  }, [showToast]);
 
   // ── Chat scroll ────────────────────────────────────────
   useEffect(() => { chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages]);
@@ -267,13 +277,17 @@ const InterviewArena = React.memo(function InterviewArena() {
     };
 
     rec.onend = () => {
-      if (voiceActive) rec.start(); // restart if still active
+      // Read the live store value — `voiceActive` from the closure is stale
+      // (captured at init time, always false then), which deadened auto-restart.
+      if (useAegisStore.getState().voiceActive && recognitionRef.current === rec) {
+        try { rec.start(); } catch { /* already started */ }
+      }
     };
 
     rec.start();
     recognitionRef.current = rec;
     setVoiceActive(true);
-  }, [language, voiceActive, setVoiceActive, setVoiceTranscript, showToast]);
+  }, [language, setVoiceActive, setVoiceTranscript, showToast]);
 
   const stopVoice = useCallback(() => {
     recognitionRef.current?.stop();
@@ -290,13 +304,16 @@ const InterviewArena = React.memo(function InterviewArena() {
     // Enforce strict no-face detection
     if (data.face_detected === false) {
       if (!noFaceStart.current) {
+        // First frame without a face — start the clock and warn exactly once
         noFaceStart.current = Date.now();
+        showToast('⚠️ NO FACE DETECTED: Return to camera frame immediately!', 'error', 3000);
+        setWarning(true);
       }
       const duration = Date.now() - noFaceStart.current;
-      showToast('⚠️ NO FACE DETECTED: Return to camera frame immediately!', 'error', 3000);
-      setWarning(true);
 
-      if (duration > 4000) {
+      // Escalate to a risk event once, after 4s without a face
+      if (duration > 4000 && !noFaceLogged.current) {
+        noFaceLogged.current = true;
         addRiskEvent({
           type: 'NO_FACE_DETECTED',
           severity: 'CRITICAL',
@@ -307,6 +324,8 @@ const InterviewArena = React.memo(function InterviewArena() {
       return;
     } else {
       noFaceStart.current = null;
+      noFaceLogged.current = false;
+      setWarning(false);
     }
 
     // Bypass biometric proctoring alerts in Relaxed Proctoring Mode (US-05)
@@ -337,17 +356,24 @@ const InterviewArena = React.memo(function InterviewArena() {
         gazeAnomalyStart.current = Date.now();
       }
 
+      // Clear any warning timeout still pending from a previous episode so the
+      // banner always reflects the current state.
+      if (warningTimeoutRef.current) {
+        clearTimeout(warningTimeoutRef.current);
+        warningTimeoutRef.current = null;
+      }
+
       if (!warningRef.current) {
         warningRef.current = true;
         setWarning(true);
         gazeWarningsCount.current += 1;
-        
+
         showToast('Please center your face within the frame.', 'warn', 5000);
 
-        setTimeout(() => {
+        warningTimeoutRef.current = setTimeout(() => {
           const isStillAnomaly = gazeAnomalyStart.current !== null;
           const duration = isStillAnomaly ? (Date.now() - gazeAnomalyStart.current) : 0;
-          
+
           if (isStillAnomaly) {
             // Log event only if it persists (prolonged > 6s) or is a repeat offense (warning count >= 2) (US-02)
             if (gazeWarningsCount.current >= 2 || duration > 6000) {
@@ -359,25 +385,50 @@ const InterviewArena = React.memo(function InterviewArena() {
               updateIntegrityScore();
             }
           }
-          setTimeout(() => { setWarning(false); warningRef.current = false; }, 3000);
+          setWarning(false);
+          warningRef.current = false;
+          warningTimeoutRef.current = null;
         }, 3000);
       }
     } else {
       gazeAnomalyStart.current = null;
     }
-  }, [relaxedProctoringEnabled, addRiskEvent, updateIntegrityScore, showToast]);
+  }, [relaxedProctoringEnabled, addRiskEvent, updateIntegrityScore, showToast, setTelemetry]);
+
+  // Clear pending forensic timers on unmount so they can't fire against a
+  // torn-down component.
+  useEffect(() => () => {
+    if (warningTimeoutRef.current) clearTimeout(warningTimeoutRef.current);
+  }, []);
 
   const { send: sendFrame, status: cvStatus } = useWebSocket(CV_WS, handleCv);
 
 
   // ── Interview WebSocket ─────────────────────────────────
   const handleInterview = useCallback((data) => {
+    if (!data || typeof data !== 'object') return;
+
+    // System frames (ai_mode indicator, injection notices, validation
+    // errors) are not chat content — consume their fields and return.
+    if (data.role === 'system') {
+      if (data.session_id) setSessionId(data.session_id);
+      if (data.agent_statuses) setAgentStatuses(data.agent_statuses);
+      if (data.message) showToast(data.message, 'warn');
+      return;
+    }
+
+    // Welcome / AI reply frames carry session linkage + authoritative score.
+    if (data.session_id) setSessionId(data.session_id);
+    if (data.agent_statuses) setAgentStatuses(data.agent_statuses);
+    if (Number.isFinite(data.integrity_score)) setServerIntegrityScore(data.integrity_score);
+    if (!data.message) return;
+
     setIsTyping(false);
     addMessage({ role: data.role || 'ai', text: data.message });
     // Simulate Aria speaking animation
     setAiSpeaking(true);
     setTimeout(() => setAiSpeaking(false), Math.min((data.message?.length || 50) * 55, 5000));
-  }, []);
+  }, [addMessage, setAiSpeaking, setSessionId, setAgentStatuses, setServerIntegrityScore, showToast]);
 
   const { send: sendMsg, status: intStatus } = useWebSocket(INT_WS, handleInterview);
 
@@ -445,7 +496,7 @@ const InterviewArena = React.memo(function InterviewArena() {
     const text = (input + ' ' + voiceTranscript).trim();
     if (!text) return;
     addMessage({ role: 'candidate', text });
-    sendMsg({ message: text, language });
+    sendMsg({ type: 'user_message', message: text, language });
     setInput('');
     setVoiceTranscript('');
     setIsTyping(true);

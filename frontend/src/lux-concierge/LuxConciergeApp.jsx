@@ -45,8 +45,8 @@ export default function LuxConciergeApp({ onComplete, onDirectEnter, onSecurityD
               desc: 'Correlates 468 MediaPipe facial landmarks with Pupillary Light Reflex (PLR) dynamics to eliminate 3D deepfakes.'
             },
             {
-              title: 'Zero Video Stream Exposure',
-              desc: 'All biometrics compute client-side (< 200ms). Only cryptographic JSON vector signatures transmit over TLS 1.3.'
+              title: 'Interview Video Analysis',
+              desc: 'Interview video is transmitted to the interview service for analysis.'
             }
           ].map((item, idx) => (
             <div key={idx} style={{

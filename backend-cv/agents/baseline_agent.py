@@ -1,7 +1,7 @@
 import math
-from typing import List, Dict, Any
-from .ks_test import kolmogorov_smirnov_2samp
+from typing import Any
 
+from .ks_test import kolmogorov_smirnov_2samp
 
 MIN_ENROLLMENT_SAMPLES = 30
 MAX_ENROLLMENT_SAMPLES = 300
@@ -14,7 +14,7 @@ class BaselineAgentEvaluator:
         self.significance_alpha = significance_alpha
         self.critical_d_threshold = critical_d_threshold
 
-    def assess_enrollment_quality(self, baseline_profile: Dict[str, List[float]]) -> Dict[str, Any]:
+    def assess_enrollment_quality(self, baseline_profile: dict[str, list[float]]) -> dict[str, Any]:
         """
         Evaluates the quality of enrollment data.
         Short or low-variance enrollment yields wider acceptance thresholds.
@@ -58,9 +58,9 @@ class BaselineAgentEvaluator:
         }
 
     def evaluate_metric_divergence(
-        self, metric_name: str, baseline_samples: List[float], live_samples: List[float],
-        adaptive_threshold: float = None,
-    ) -> Dict[str, Any]:
+        self, metric_name: str, baseline_samples: list[float], live_samples: list[float],
+        adaptive_threshold: float | None = None,
+    ) -> dict[str, Any]:
         d_stat, p_value = kolmogorov_smirnov_2samp(baseline_samples, live_samples)
         threshold = adaptive_threshold if adaptive_threshold is not None else self.critical_d_threshold
         is_divergent = (d_stat >= threshold) and (p_value <= self.significance_alpha)
@@ -77,9 +77,9 @@ class BaselineAgentEvaluator:
 
     def evaluate_session_profile(
         self,
-        baseline_profile: Dict[str, List[float]],
-        live_profile: Dict[str, List[float]],
-    ) -> Dict[str, Any]:
+        baseline_profile: dict[str, list[float]],
+        live_profile: dict[str, list[float]],
+    ) -> dict[str, Any]:
         enrollment_quality = self.assess_enrollment_quality(baseline_profile)
         adaptive_threshold = enrollment_quality["adaptive_d_threshold"]
 

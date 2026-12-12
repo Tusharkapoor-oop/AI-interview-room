@@ -3,7 +3,6 @@ import os
 import time
 from collections import defaultdict
 
-
 # H-5: Only trust X-Forwarded-For when connection originates from known proxy
 _TRUSTED_PROXY_CIDRS: list[str] | None = None
 

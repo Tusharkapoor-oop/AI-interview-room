@@ -29,6 +29,11 @@ function circularPush(buf, val, maxSize) {
 
 export function useKeystrokeDynamics(enabled = true, onBaselineBuilt = null) {
   const { phase, addRiskEvent, updateIntegrityScore, showToast } = useAegisStore();
+  const onBaselineBuiltRef = useRef(onBaselineBuilt);
+
+  useEffect(() => {
+    onBaselineBuiltRef.current = onBaselineBuilt;
+  }, [onBaselineBuilt]);
 
   // Keystroke feature buffers
   const dwellTimes   = useRef([]);  // key hold durations (ms)
@@ -142,9 +147,7 @@ export function useKeystrokeDynamics(enabled = true, onBaselineBuilt = null) {
       );
       baseline.current = built;
       profileBuilt.current = true;
-      if (onBaselineBuilt) {
-        onBaselineBuilt(built);
-      }
+      onBaselineBuiltRef.current?.(built);
     }
 
     // Ongoing anomaly detection after baseline is built
@@ -184,12 +187,12 @@ export function useKeystrokeDynamics(enabled = true, onBaselineBuilt = null) {
   }, [enabled, handleKeyDown, handleKeyUp]);
 
   // Allow interview arena to signal new question shown
-  return {
-    markQuestionShown: () => {
-      questionShownAt.current = Date.now();
-      firstKeyAfterQuestion.current = true;
-    },
-    getProfile: () => baseline.current,
-    isProfileBuilt: () => profileBuilt.current,
-  };
+  const markQuestionShown = useCallback(() => {
+    questionShownAt.current = Date.now();
+    firstKeyAfterQuestion.current = true;
+  }, []);
+  const getProfile = useCallback(() => baseline.current, []);
+  const isProfileBuilt = useCallback(() => profileBuilt.current, []);
+
+  return { markQuestionShown, getProfile, isProfileBuilt };
 }

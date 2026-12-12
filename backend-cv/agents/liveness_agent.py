@@ -1,6 +1,6 @@
 import math
 import random
-from typing import List, Dict, Any, Tuple
+from typing import Any
 
 
 class LivenessAgentEvaluator:
@@ -27,7 +27,7 @@ class LivenessAgentEvaluator:
         self.max_plr_anticipation_frames = max_plr_anticipation_frames
         self.motion_artifact_threshold = motion_artifact_threshold
 
-    def suggest_stimulus_delays(self, num_stimuli: int = 3) -> List[float]:
+    def suggest_stimulus_delays(self, num_stimuli: int = 3) -> list[float]:
         """Generate randomized inter-stimulus delays to prevent timing prediction attacks.
         Returns delays in seconds between 2.0 and 7.0 with jitter."""
         delays = []
@@ -40,10 +40,10 @@ class LivenessAgentEvaluator:
     def evaluate_plr_kinetics(
         self,
         baseline_diameter: float,
-        stimulus_diameters: List[float],
-        stimulus_timestamps_s: List[float] = None,
-        diameter_timestamps_s: List[float] = None,
-    ) -> Dict[str, Any]:
+        stimulus_diameters: list[float],
+        stimulus_timestamps_s: list[float] | None = None,
+        diameter_timestamps_s: list[float] | None = None,
+    ) -> dict[str, Any]:
         if baseline_diameter <= 0.0 or not stimulus_diameters:
             return {
                 "constriction_ratio": 0.0,
@@ -101,7 +101,7 @@ class LivenessAgentEvaluator:
         }
 
     @staticmethod
-    def compute_dft_power_spectrum(signal: List[float], sample_rate_hz: float) -> List[Tuple[float, float]]:
+    def compute_dft_power_spectrum(signal: list[float], sample_rate_hz: float) -> list[tuple[float, float]]:
         n = len(signal)
         if n == 0 or sample_rate_hz <= 0:
             return []
@@ -123,7 +123,7 @@ class LivenessAgentEvaluator:
         return spectrum
 
     def _compute_motion_artifact_level(
-        self, face_roi_motion: List[float] = None
+        self, face_roi_motion: list[float] | None = None
     ) -> float:
         if not face_roi_motion or len(face_roi_motion) < 5:
             return 0.0
@@ -132,11 +132,11 @@ class LivenessAgentEvaluator:
 
     def evaluate_rppg_pulse(
         self,
-        green_channel_series: List[float],
+        green_channel_series: list[float],
         sample_rate_hz: float = 30.0,
         skin_tone_factor: float = 1.0,
-        face_roi_motion: List[float] = None,
-    ) -> Dict[str, Any]:
+        face_roi_motion: list[float] | None = None,
+    ) -> dict[str, Any]:
         spectrum = self.compute_dft_power_spectrum(green_channel_series, sample_rate_hz)
         if not spectrum:
             return {
@@ -201,9 +201,9 @@ class LivenessAgentEvaluator:
 
     def evaluate_rppg_spoofing_detection(
         self,
-        green_channel_series: List[float],
+        green_channel_series: list[float],
         sample_rate_hz: float = 30.0,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """
         Detect ChatPPG-style synthetic heartbeat injection attacks.
 
@@ -303,14 +303,14 @@ class LivenessAgentEvaluator:
     def evaluate_liveness_fusion(
         self,
         baseline_pupil: float,
-        stimulus_pupils: List[float],
-        green_channel_series: List[float],
+        stimulus_pupils: list[float],
+        green_channel_series: list[float],
         sample_rate_hz: float = 30.0,
-        stimulus_timestamps_s: List[float] = None,
-        diameter_timestamps_s: List[float] = None,
+        stimulus_timestamps_s: list[float] | None = None,
+        diameter_timestamps_s: list[float] | None = None,
         skin_tone_factor: float = 1.0,
-        face_roi_motion: List[float] = None,
-    ) -> Dict[str, Any]:
+        face_roi_motion: list[float] | None = None,
+    ) -> dict[str, Any]:
         plr_res = self.evaluate_plr_kinetics(
             baseline_pupil, stimulus_pupils,
             stimulus_timestamps_s=stimulus_timestamps_s,

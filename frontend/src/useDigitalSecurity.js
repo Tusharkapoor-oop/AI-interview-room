@@ -19,21 +19,17 @@ const PASTE_CHAR_THRESHOLD = 200;  // Characters → suspicious paste (P2-7)
 const TYPING_SPEED_THRESHOLD = 14; // Chars/second → AI generation suspected
 const DEVTOOLS_WIDTH_DELTA = 130;  // DevTools panel width heuristic (tighter)
 
-export function useDigitalSecurity(enabled = true, onRiskEvent = null) {
+export function useDigitalSecurity(enabled = true) {
   const {
     phase, addRiskEvent, updateIntegrityScore,
     showToast, setHitlEvent,
   } = useAegisStore();
 
-  const onRiskEventRef = useRef(onRiskEvent);
-
-  useEffect(() => {
-    onRiskEventRef.current = onRiskEvent;
-  }, [onRiskEvent]);
-
   const triggerRiskEvent = useCallback((ev) => {
+    // Single reporting path: store only. InterviewArena's riskEvents
+    // forwarder effect sends ONE telemetry_event per new risk event to the
+    // backend — reporting here too double-reported every event.
     addRiskEvent(ev);
-    onRiskEventRef.current?.(ev);
   }, [addRiskEvent]);
 
   const tabSwitchCount  = useRef(0);
@@ -290,7 +286,7 @@ export function useDigitalSecurity(enabled = true, onRiskEvent = null) {
       clearInterval(screenDimInterval);
       clearInterval(clipboardInterval);
     };
-  }, [enabled, handleVisibilityChange, handleWindowBlur, handlePaste, handleKeyDown, checkDevTools, checkCssInjection, checkScreenDim, checkClipboardApi]);
+  }, [enabled, handleVisibilityChange, handleWindowBlur, handlePaste, handleKeyDown, handleContextMenu, checkDevTools, checkCssInjection, checkScreenDim, checkClipboardApi]);
 
   // Expose current counters for the sidebar badge
   return {

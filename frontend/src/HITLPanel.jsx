@@ -9,7 +9,7 @@
  * Auto-resolves to CONTINUE if no action is taken.
  * PRD §6: Risk Management — Human review mandatory for score < 80.
  */
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 const SEVERITY_META = {
   HITL_ESCALATION:     { icon: '🚨', color: 'var(--aegis-red)',   title: 'Integrity Alert' },
@@ -30,15 +30,25 @@ export default function HITLPanel({ event, onDecision }) {
   const [resolved, setResolved]   = useState(false);
   const intervalRef = useRef(null);
   const handleDecisionRef = useRef(null);
+  const eventKeyRef = useRef(null);
+
+  // Reset for each new escalation — a new event object must re-arm the
+  // countdown and clear the resolved latch from the previous decision.
+  const eventKey = event ? `${event.session_id || ''}:${event.type || ''}:${event.expires || ''}` : null;
+  if (eventKey !== eventKeyRef.current) {
+    eventKeyRef.current = eventKey;
+    setResolved(false);
+    setTimeLeft(event?.expires || 30);
+  }
 
   const meta = SEVERITY_META[event?.type] || SEVERITY_META.default;
 
-  const handleDecision = (action, auto = false) => {
+  const handleDecision = useCallback((action, auto = false) => {
     if (resolved) return;
     setResolved(true);
     clearInterval(intervalRef.current);
     onDecision?.({ action, auto, session_id: event?.session_id });
-  };
+  }, [event?.session_id, onDecision, resolved]);
 
   useEffect(() => {
     handleDecisionRef.current = handleDecision;
@@ -69,29 +79,12 @@ export default function HITLPanel({ event, onDecision }) {
 
   return (
     <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        background: 'rgba(2,5,7,0.85)',
-        backdropFilter: 'blur(12px)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        zIndex: 1000,
-        animation: 'card-in 0.3s var(--ease-out)',
-      }}
+      className="glossy-modal-backdrop"
       role="dialog"
       aria-modal="true"
       aria-label="Human-in-the-Loop decision required"
     >
-      <div style={{
-        width: 480,
-        background: 'var(--surface)',
-        border: `1px solid ${meta.color}`,
-        borderRadius: 'var(--r-xl)',
-        padding: 'var(--space-8)',
-        boxShadow: `0 0 40px ${meta.color}30, var(--shadow-lg)`,
-      }}>
+      <div className="glossy-modal premium-card" style={{ width: 480, borderColor: meta.color, boxShadow: `0 0 40px ${meta.color}30, var(--gloss-elev-lg)` }}>
         {/* Header */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16 }}>
           <div style={{
@@ -130,7 +123,7 @@ export default function HITLPanel({ event, onDecision }) {
         </div>
 
         {/* Action buttons */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 20 }}>
+        <div className="glossy-action-stack">
           {options.map(opt => {
             const om = OPTION_META[opt] || { label: opt, icon: '○', cls: 'safe' };
             const isDestructive = om.cls === 'danger';
@@ -138,31 +131,15 @@ export default function HITLPanel({ event, onDecision }) {
             return (
               <button
                 key={opt}
+                className={`glossy-action-btn ${isDestructive ? 'danger' : isWarn ? 'warn' : 'neutral'} ${resolved ? 'dim' : ''}`}
                 onClick={() => handleDecision(opt)}
                 disabled={resolved}
                 id={`hitl-${opt.toLowerCase().replace(/_/g, '-')}-btn`}
-                style={{
-                  display: 'flex', alignItems: 'center', gap: 10,
-                  padding: '11px 16px',
-                  borderRadius: 'var(--r-md)',
-                  border: `1px solid ${isDestructive ? 'var(--aegis-red)' : isWarn ? 'var(--aegis-amber)' : 'var(--border)'}`,
-                  background: isDestructive ? 'rgba(239,68,68,0.08)' : isWarn ? 'rgba(255,159,28,0.08)' : 'var(--card)',
-                  color: isDestructive ? 'var(--aegis-red)' : isWarn ? 'var(--aegis-amber)' : 'var(--text-1)',
-                  fontFamily: 'var(--font)',
-                  fontSize: '0.85rem',
-                  fontWeight: 600,
-                  cursor: resolved ? 'not-allowed' : 'pointer',
-                  opacity: resolved ? 0.5 : 1,
-                  transition: 'all 0.15s ease',
-                  textAlign: 'left',
-                }}
               >
-                <span style={{ fontSize: '1rem', width: 20, textAlign: 'center' }} aria-hidden="true">{om.icon}</span>
+                <span className="glossy-action-icon" aria-hidden="true">{om.icon}</span>
                 {om.label}
                 {isDestructive && (
-                  <span style={{ marginLeft: 'auto', fontSize: '0.65rem', letterSpacing: '1px', textTransform: 'uppercase', opacity: 0.7 }}>
-                    IRREVERSIBLE
-                  </span>
+                  <span className="glossy-action-seal">IRREVERSIBLE</span>
                 )}
               </button>
             );

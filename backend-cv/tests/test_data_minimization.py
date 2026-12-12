@@ -101,7 +101,7 @@ class TestDataMinimization:
 
     def test_no_raw_biometric_user_data(self):
         """Verify User and Candidate tables contain NO biometric fields."""
-        from database import User, Candidate
+        from database import Candidate, User
 
         for model_cls in (User, Candidate):
             col_names = [c.name for c in model_cls.__table__.columns]

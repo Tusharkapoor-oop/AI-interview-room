@@ -40,10 +40,20 @@ export function useContVerification(videoRef, onAudioFeatures = null) {
   } = useAegisStore();
 
   const onAudioFeaturesRef = useRef(onAudioFeatures);
+  const telemetryRef = useRef(telemetry);
+  const aiSpeakingRef = useRef(aiSpeaking);
 
   useEffect(() => {
     onAudioFeaturesRef.current = onAudioFeatures;
   }, [onAudioFeatures]);
+
+  useEffect(() => {
+    telemetryRef.current = telemetry;
+  }, [telemetry]);
+
+  useEffect(() => {
+    aiSpeakingRef.current = aiSpeaking;
+  }, [aiSpeaking]);
 
   const faceCheckRef      = useRef(null);
   const voiceCheckRef     = useRef(null);
@@ -66,8 +76,9 @@ export function useContVerification(videoRef, onAudioFeatures = null) {
 
     let currentRgb;
 
-    if (telemetry?.face_roi_rgb && Array.isArray(telemetry.face_roi_rgb)) {
-      currentRgb = telemetry.face_roi_rgb;
+    const currentTelemetry = telemetryRef.current;
+    if (currentTelemetry?.face_roi_rgb && Array.isArray(currentTelemetry.face_roi_rgb)) {
+      currentRgb = currentTelemetry.face_roi_rgb;
     } else {
       currentRgb = canvasFaceRgb(videoRef?.current);
     }
@@ -92,15 +103,30 @@ export function useContVerification(videoRef, onAudioFeatures = null) {
       }
     }
     lastFaceRgbRef.current = currentRgb;
-  }, [phase, telemetry, videoRef, addRiskEvent, updateIntegrityScore, showToast, setHitlEvent]);
+  }, [phase, videoRef, addRiskEvent, updateIntegrityScore, showToast, setHitlEvent]);
 
   // L-8: Voice Consistency Check with real speech rate
   const startVoiceConsistency = useCallback(async () => {
     if (audioCtxRef.current) return;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // Phase may have exited while awaiting permission — don't leak the mic.
+      if (useAegisStore.getState().phase !== 'interview') {
+        stream.getTracks().forEach(t => t.stop());
+        return;
+      }
       micStreamRef.current = stream;
-      audioCtxRef.current = new AudioContext();
+      audioCtxRef.current = new (window.AudioContext || window.webkitAudioContext)();
+      // Browsers start suspended without a user gesture — resume so the
+      // analyser actually produces data.
+      if (audioCtxRef.current.state === 'suspended') {
+        await audioCtxRef.current.resume().catch(() => {});
+      }
+      // Re-check after the await above: unmount cleanup may have nulled refs.
+      if (!audioCtxRef.current) {
+        stream.getTracks().forEach(t => t.stop());
+        return;
+      }
       analyserRef.current = audioCtxRef.current.createAnalyser();
       analyserRef.current.fftSize = 256;
       audioCtxRef.current.createMediaStreamSource(stream).connect(analyserRef.current);
@@ -108,7 +134,7 @@ export function useContVerification(videoRef, onAudioFeatures = null) {
   }, []);
 
   const checkVoiceConsistency = useCallback(() => {
-    if (!analyserRef.current || phase !== 'interview' || aiSpeaking) return;
+    if (!analyserRef.current || phase !== 'interview' || aiSpeakingRef.current) return;
 
     const data = new Uint8Array(analyserRef.current.frequencyBinCount);
     analyserRef.current.getByteFrequencyData(data);
@@ -169,8 +195,12 @@ export function useContVerification(videoRef, onAudioFeatures = null) {
     const fundamental_freq = maxBin * (sampleRate / fftSize);
 
     const speaker_count = (lowBand > 90 && highBand > 75) ? 2 : 1;
-    const pitch_variance = speaking ? (2.0 + Math.random() * 8.0) : 0;
-    const formant_regularity = speaking ? 0.05 : 0;
+    // Honest features: we have no pitch tracker, so pitch_variance is 0
+    // (backend treats it as not measured) and formant_regularity is never
+    // fabricated — 0 keeps the voice-clone rule (requires > 0.75) from
+    // firing on made-up numbers. (Previously Math.random() fed both.)
+    const pitch_variance = 0;
+    const formant_regularity = 0;
 
     const audio_features = {
       speaking,
@@ -186,7 +216,7 @@ export function useContVerification(videoRef, onAudioFeatures = null) {
     if (onAudioFeaturesRef.current) {
       onAudioFeaturesRef.current(audio_features);
     }
-  }, [phase, aiSpeaking, addRiskEvent, updateIntegrityScore, showToast]);
+  }, [phase, addRiskEvent, updateIntegrityScore, showToast]);
 
   const triggerReChallenge = useCallback(() => {
     if (rechallengePending.current || phase !== 'interview') return;
@@ -220,7 +250,7 @@ export function useContVerification(videoRef, onAudioFeatures = null) {
       micStreamRef.current?.getTracks().forEach(t => t.stop());
       micStreamRef.current = null;
     };
-  }, [phase]);
+  }, [phase, startVoiceConsistency, checkFaceConsistency, checkVoiceConsistency, triggerReChallenge]);
 
   return { checkFaceConsistency, checkVoiceConsistency };
 }

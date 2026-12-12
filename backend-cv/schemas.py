@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
@@ -73,7 +73,7 @@ class WSPing(WSBaseMessage):
 
 class WSPong(WSBaseMessage):
     type: str = "pong"
-    timestamp: float = Field(default_factory=lambda: datetime.now(timezone.utc).timestamp())
+    timestamp: float = Field(default_factory=lambda: datetime.now(UTC).timestamp())
 
 
 WS_MESSAGE_MODELS: dict[str, type[BaseModel]] = {

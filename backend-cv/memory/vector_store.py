@@ -10,7 +10,6 @@ Gracefully degrades if FAISS or sentence-transformers are not installed.
 import json
 import logging
 from pathlib import Path
-from typing import Optional
 
 log = logging.getLogger("aegis.memory.vector_store")
 
@@ -60,7 +59,7 @@ class VectorStore:
         except Exception as e:
             log.error("[VectorStore] Init failed: %s", e)
 
-    def add(self, text: str, metadata: Optional[dict] = None):
+    def add(self, text: str, metadata: dict | None = None):
         """Encode text and add to index."""
         if not self._ready:
             return
