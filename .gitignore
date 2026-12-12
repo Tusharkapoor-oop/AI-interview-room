@@ -9,6 +9,13 @@ venv/
 node_modules/
 frontend/dist/
 
+# Playwright artifacts
+frontend/test-results/
+frontend/playwright-report/
+frontend/e2e/.auth/
+test-results/
+playwright-report/
+
 # Database
 *.db
 *.sqlite3
