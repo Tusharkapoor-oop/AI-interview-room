@@ -1,4 +1,13 @@
+import os
 from datetime import UTC, datetime
+
+
+def get_ai_model() -> str:
+    """Configured chat model. Defaults to gpt-4o for the OpenAI API; set
+    OPENAI_MODEL to a gateway catalogue id (e.g. Logfare) when using a
+    non-OpenAI base URL via OPENAI_BASE_URL."""
+    return os.getenv("OPENAI_MODEL", "").strip() or "gpt-4o"
+
 
 SEVERITY_PENALTY = {
     "CRITICAL": 15,

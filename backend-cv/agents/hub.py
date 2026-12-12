@@ -47,7 +47,7 @@ from .security_engine import (
     HybridGazeTracker,
     LivenessVerifier,
 )
-from .utils import compute_integrity_score
+from .utils import compute_integrity_score, get_ai_model
 
 log = logging.getLogger("aegis.hub")
 
@@ -681,7 +681,7 @@ class AegisHub:
             if self.ai_client:
                 try:
                     resp = await self.ai_client.chat.completions.create(
-                        model="gpt-4o", messages=messages, max_tokens=220, temperature=0.72,
+                        model=get_ai_model(), messages=messages, max_tokens=220, temperature=0.72,
                     )
                     return (resp.choices[0].message.content or "")
                 except Exception as e:

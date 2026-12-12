@@ -124,7 +124,10 @@ if missing_vars:
     log.warning("Missing environment variables %s — defaults/ephemeral values were applied.", missing_vars)
 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
-ai_client = AsyncOpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY else None
+# Optional OpenAI-compatible gateway (e.g. Logfare https://logfare.ai/v1).
+# Unset = api.openai.com default.
+_openai_base_url = os.getenv("OPENAI_BASE_URL", "").strip() or None
+ai_client = AsyncOpenAI(api_key=OPENAI_API_KEY, base_url=_openai_base_url) if OPENAI_API_KEY else None
 if not ai_client:
     if os.getenv("FAIL_SECURE", "0") == "1":
         raise RuntimeError("OPENAI_API_KEY is required when FAIL_SECURE=1")

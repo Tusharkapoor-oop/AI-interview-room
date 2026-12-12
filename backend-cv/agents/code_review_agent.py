@@ -15,6 +15,8 @@ import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from .utils import get_ai_model
+
 log = logging.getLogger("aegis.code_review_agent")
 
 # ── Known LeetCode/HackerRank solution hashes (simplified cheating detection)
@@ -111,7 +113,7 @@ Be honest — do not be overly generous. Assess: correctness, edge cases, comple
                     f"Code:\n```{language}\n{code}\n```"
                 )
                 resp = await self.ai_client.chat.completions.create(
-                    model="gpt-4o",
+                    model=get_ai_model(),
                     messages=[
                         {"role": "system",  "content": self.REVIEW_SYSTEM},
                         {"role": "user",    "content": prompt},

@@ -17,6 +17,8 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .utils import get_ai_model
+
 log = logging.getLogger("aegis.memory_agent")
 
 PROCEDURES_PATH = Path(__file__).parent.parent / "memory" / "procedures.json"
@@ -161,7 +163,7 @@ class MemoryAgent:
                 f"{m['role'].upper()}: {m['content']}" for m in conversation[-30:]
             )
             resp = await self.ai_client.chat.completions.create(
-                model="gpt-4o-mini",
+                model=get_ai_model(),
                 messages=[{
                     "role": "system",
                     "content": (

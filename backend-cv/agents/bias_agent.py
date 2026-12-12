@@ -14,6 +14,8 @@ import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from .utils import get_ai_model
+
 log = logging.getLogger("aegis.bias_agent")
 
 # Hard-coded illegal interview topics (EEOC compliance)
@@ -98,7 +100,7 @@ disability, national origin, citizenship, criminal history, or makes unfair cult
         if self.ai_client:
             try:
                 resp = await self.ai_client.chat.completions.create(
-                    model="gpt-4o-mini",   # Use smaller model — fast, cheap, accurate enough
+                    model=get_ai_model(),   # configured model (OPENAI_MODEL)
                     messages=[
                         {"role": "system", "content": self.AUDIT_SYSTEM},
                         {"role": "user",   "content": f"Audit this question: {question}"},
